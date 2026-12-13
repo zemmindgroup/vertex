@@ -1,0 +1,68 @@
+{
+  "build": {
+    "appId": "com.vertex.desktop",
+    "files": [
+      "src/**/*",
+      "renderer/**/*",
+      "package.json",
+      "build/icon.png"
+    ],
+    "linux": {
+      "category": "Development",
+      "target": "AppImage",
+      "extraResources": [
+        {
+          "from": "build/whisper/linux",
+          "to": "whisper/linux"
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": "dmg",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "allowToChangeInstallationDirectory": true,
+      "oneClick": false
+    },
+    "productName": "Vertex",
+    "win": {
+      "target": "portable",
+      "icon": "build/icon.ico",
+      "extraResources": [
+        {
+          "from": "build/whisper/win",
+          "to": "whisper/win"
+        }
+      ]
+    },
+    "extraResources": [
+      {
+        "from": "build/whisper/ggml-base.bin",
+        "to": "whisper/ggml-base.bin"
+      }
+    ],
+    "portable": {
+      "artifactName": "Vertex-Portable-${version}.exe"
+    }
+  },
+  "description": "Vertex \u2014 desktop AI development agent. Bring your own API keys; no built-in AI.",
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "main": "src/main.js",
+  "name": "vertex",
+  "private": true,
+  "scripts": {
+    "build-renderer": "python3 scripts/build-renderer.py",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/store.js && node --check src/providers.js && node --check src/files.js && node --check src/voice.js && node --check src/auth.js && node --check src/mcp.js && node --check src/telemetry.js && node --check renderer/adapter.js",
+    "dist": "electron-builder",
+    "dist:win": "electron-builder --win portable",
+    "start": "electron .",
+    "test": "node --test test/providers.test.js test/mcp.test.js"
+  },
+  "version": "0.1.0"
+}
