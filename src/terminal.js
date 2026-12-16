@@ -75,16 +75,24 @@ function parseServerInfo(output, command = '') {
 
 function parseTerminalInsights(output) {
   const text = stripAnsi(output);
-  const rawLinks = text.match(/(?:https?|exp):\/\/[^\s"'<>|)\]]+/gi) || [];
+  const lines = text.split(/\r?\n/);
   const links = [];
   const seen = new Set();
-  for (const raw of rawLinks) {
-    const clean = raw.replace(/[.,;:!?)]+$/, '');
-    if (!clean || seen.has(clean)) continue;
-    seen.add(clean);
-    links.push(clean);
+  const junkHostRe = /(?:npmjs\.org|registry\.npmjs|yarnpkg\.com|pnpm\.io|nodejs\.org|github\.com\/[^/\s]+\/[^/\s]+\/(?:issues|pull|blob|tree|releases)|opencollective\.com|github\.com\/sponsors|funding|docs\.|developer\.mozilla\.org|vitejs\.dev|reactjs\.org|react\.dev|nextjs\.org|tailwindcss\.com|stackoverflow\.com|localhost|127\.0\.0\.1|0\.0\.0\.0)/i;
+  const authUrlRe = /(?:auth|login|signin|sign-in|device|oauth|authorize|verify|activate|consent|ngrok|trycloudflare|localtunnel|loca\.lt|expo\.dev\/accounts|github\.com\/login\/device)/i;
+  const authLineRe = /\b(?:visit|open|go to|sign in|log in|login|authorize|authenticate|verify|device code|enter code|one-time code)\b/i;
+  for (const line of lines) {
+    const rawLinks = line.match(/(?:https?|exp):\/\/[^\s"'<>|)\]]+/gi) || [];
+    for (const raw of rawLinks) {
+      const clean = raw.replace(/[.,;:!?)]+$/, '');
+      if (!clean || seen.has(clean)) continue;
+      if (junkHostRe.test(clean)) continue;
+      if (!authUrlRe.test(clean) && !authLineRe.test(line)) continue;
+      seen.add(clean);
+      links.push(clean);
+    }
   }
-  const tail = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-6).join('\n');
+  const tail = lines.map((l) => l.trim()).filter(Boolean).slice(-6).join('\n');
   let prompt = null;
   if (/\([yY]\/[nN]\)|\[[yY]\/[nN]\]|proceed\??|continue\??|press enter|press any key|use port \d+ instead|\? .+\(Y\/n\)/i.test(tail)) {
     prompt = tail.split('\n').slice(-2).join(' ').slice(0, 240);
@@ -93,7 +101,7 @@ function parseTerminalInsights(output) {
   } else if (/EADDRINUSE|port \d+ .*already in use/i.test(tail)) {
     prompt = tail.split('\n').slice(-2).join(' ').slice(0, 240);
   }
-  return { links: links.slice(0, 12), prompt };
+  return { links: links.slice(0, 6), prompt };
 }
 
 function qrSvg(text, size = 220) {
@@ -207,14 +215,15 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
   }
 
   function serverPayload(server, info) {
-    const qrTarget = info.expUrl || info.networkUrl || null;
+    // Only generate a QR code for genuine Expo Go (exp://) servers — never for regular web dev servers.
+    const qrTarget = info.expUrl || null;
     return {
       id: server.id,
       command: server.command,
       cwd: server.cwd,
       url: info.url,
       expUrl: info.expUrl,
-      networkUrl: info.networkUrl,
+      networkUrl: info.expUrl ? info.networkUrl : null,
       port: info.port,
       ready: !!info.ready,
       running: !server.exited,
@@ -345,7 +354,10 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
         if (info.ready && info.expUrl) settle({ ready: true });
         else if (info.ready && /Waiting on/i.test(server.output)) {
           if (!server._grace) server._grace = setTimeout(() => settle({ ready: true }), 1800);
-        } else if (info.ready && !/expo|metro/i.test(command)) settle({ ready: true });
+        } else if (info.ready && !/expo|metro/i.test(command)) {
+          if (info.url) settle({ ready: true });
+          else if (!server._grace) server._grace = setTimeout(() => settle({ ready: true }), 600);
+        }
       };
       proc.stdout.on('data', emit);
       proc.stderr.on('data', emit);

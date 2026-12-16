@@ -71,7 +71,7 @@ const BUILTIN_TOOLS = [
   },
   {
     name: 'fetch_webpage', serverId: 'vertex', toolName: 'fetch_webpage', builtin: true, needsApproval: false,
-    description: 'Fetch and inspect any live online website URL (http:// or https://). Extracts page title, meta/OpenGraph tags, headings, key links, structured data, and readable text content (or raw JSON for APIs). Works even without a project folder open. Use whenever the user gives a website link and asks to view, summarize, inspect, or extract details from it.',
+    description: 'Fetch and inspect any live online website URL (http:// or https://), including its visual design system. Extracts title, meta/OpenGraph/theme-color tags, CSS variables, color palette, typography/fonts, header/nav structure, layout sections, headings, key links, and readable text content (or raw JSON for APIs). Works even without a project folder open. Use whenever the user shares a website link to inspect its design, layout, colors, or content.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -183,7 +183,77 @@ function decodeHtmlEntities(str) {
     .replace(/&#x([0-9a-f]+);/gi, (_m, h) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch { return ''; } });
 }
 
-function extractHtmlDetails(html, finalUrl, includeLinks = true) {
+function extractStylesheetUrls(html, finalUrl) {
+  const src = String(html || '');
+  const sheets = [];
+  const googleFonts = [];
+  const seen = new Set();
+  const linkRe = /<link\s+([^>]+)>/gi;
+  let m;
+  while ((m = linkRe.exec(src)) !== null) {
+    const attrs = m[1];
+    const relM = attrs.match(/rel\s*=\s*["']([^"']+)["']/i);
+    const hrefM = attrs.match(/href\s*=\s*["']([^"']+)["']/i);
+    if (!relM || !hrefM) continue;
+    if (!/\bstylesheet\b/i.test(relM[1])) continue;
+    let abs = hrefM[1].trim();
+    if (!abs || abs.startsWith('data:')) continue;
+    try { abs = new URL(abs, finalUrl).href; } catch { continue; }
+    if (seen.has(abs)) continue;
+    seen.add(abs);
+    if (/fonts\.googleapis\.com/i.test(abs)) {
+      const famRe = /family=([^&:]+)/gi;
+      let fm;
+      while ((fm = famRe.exec(abs)) !== null) {
+        const name = decodeURIComponent(fm[1].replace(/\+/g, ' ')).trim();
+        if (name && !googleFonts.includes(name)) googleFonts.push(name);
+      }
+      continue;
+    }
+    if (!/(?:font-awesome|fontawesome|bootstrap-icons|remixicon|lucide|material-icons)/i.test(abs)) {
+      sheets.push(abs);
+    }
+  }
+  return { sheets: sheets.slice(0, 2), googleFonts: googleFonts.slice(0, 8) };
+}
+
+function extractCssDesignTokens(cssText, googleFonts = []) {
+  const css = String(cssText || '');
+  const vars = [];
+  const seenVar = new Set();
+  const varRe = /(--[a-z0-9_-]{2,48})\s*:\s*([^;}{]{1,90})/gi;
+  let vm;
+  while ((vm = varRe.exec(css)) !== null && vars.length < 28) {
+    const k = vm[1].trim();
+    const v = vm[2].replace(/\s+/g, ' ').trim();
+    if (seenVar.has(k) || !v) continue;
+    seenVar.add(k);
+    vars.push(`${k}: ${v}`);
+  }
+
+  const colorCounts = new Map();
+  const colorRe = /#[0-9a-f]{3,8}\b|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*[0-9.]+)?\s*\)|hsla?\(\s*\d{1,3}[^)]{0,36}\)/gi;
+  let cm;
+  while ((cm = colorRe.exec(css)) !== null) {
+    const tok = cm[0].toLowerCase().replace(/\s+/g, '');
+    colorCounts.set(tok, (colorCounts.get(tok) || 0) + 1);
+  }
+  const colors = [...colorCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 16)
+    .map(([tok]) => tok);
+
+  const fonts = [...googleFonts];
+  const fontRe = /font-family\s*:\s*([^;}{]{2,120})/gi;
+  let fm;
+  while ((fm = fontRe.exec(css)) !== null && fonts.length < 8) {
+    const val = fm[1].replace(/!important/i, '').replace(/\s+/g, ' ').trim();
+    if (val && !/^(inherit|initial|unset)$/i.test(val) && !fonts.includes(val)) fonts.push(val);
+  }
+  return { vars, colors, fonts };
+}
+
+function extractHtmlDetails(html, finalUrl, includeLinks = true, extraCss = '', googleFonts = []) {
   const src = String(html || '');
   const titleMatch = src.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = titleMatch ? decodeHtmlEntities(titleMatch[1]).replace(/\s+/g, ' ').trim() : '';
@@ -197,10 +267,47 @@ function extractHtmlDetails(html, finalUrl, includeLinks = true) {
     const contM = attrs.match(/content\s*=\s*["']([^"']*)["']/i);
     if (nameM && contM && contM[1].trim()) {
       const k = nameM[1].toLowerCase().trim();
-      if (['description', 'keywords', 'author', 'og:title', 'og:description', 'og:site_name', 'og:image', 'twitter:title', 'twitter:description'].includes(k)) {
+      if (['description', 'keywords', 'author', 'theme-color', 'og:title', 'og:description', 'og:site_name', 'og:image', 'twitter:title', 'twitter:description'].includes(k)) {
         metas[k] = decodeHtmlEntities(contM[1]).replace(/\s+/g, ' ').trim();
       }
     }
+  }
+
+  // Extract inline <style> blocks + combine with any fetched external CSS for design-system inspection.
+  let inlineCss = '';
+  const styleRe = /<style[^>]*>([\s\S]*?)<\/style>/gi;
+  let sm;
+  while ((sm = styleRe.exec(src)) !== null && inlineCss.length < 120000) {
+    inlineCss += '\n' + sm[1];
+  }
+  const designTokens = extractCssDesignTokens(inlineCss + '\n' + String(extraCss || ''), googleFonts);
+
+  // Extract header / nav structure (brand, nav items, CTA buttons).
+  const navItems = [];
+  const headerBlock = (src.match(/<header[^>]*>[\s\S]*?<\/header>/i) || src.match(/<nav[^>]*>[\s\S]*?<\/nav>/i) || [])[0] || '';
+  if (headerBlock) {
+    const itemRe = /<(a|button)[^>]*>([\s\S]*?)<\/\1>/gi;
+    let im;
+    const seenNav = new Set();
+    while ((im = itemRe.exec(headerBlock)) !== null && navItems.length < 16) {
+      const txt = decodeHtmlEntities(im[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 50);
+      if (txt && !seenNav.has(txt.toLowerCase())) {
+        seenNav.add(txt.toLowerCase());
+        navItems.push(im[1].toLowerCase() === 'button' ? `[CTA: ${txt}]` : txt);
+      }
+    }
+  }
+
+  // Detect major semantic layout landmarks/sections.
+  const sections = [];
+  const secRe = /<(header|nav|main|section|article|aside|footer)([^>]*)>/gi;
+  let secm;
+  while ((secm = secRe.exec(src)) !== null && sections.length < 20) {
+    const tag = secm[1].toLowerCase();
+    const idM = secm[2].match(/\bid\s*=\s*["']([^"']+)["']/i);
+    const clsM = secm[2].match(/\bclass\s*=\s*["']([^"']+)["']/i);
+    const label = idM ? `#${idM[1]}` : (clsM ? `.${clsM[1].trim().split(/\s+/).slice(0, 2).join('.')}` : '');
+    sections.push(label ? `<${tag} ${label}>` : `<${tag}>`);
   }
 
   const headings = [];
@@ -238,17 +345,28 @@ function extractHtmlDetails(html, finalUrl, includeLinks = true) {
     .map((l) => l.replace(/\s+/g, ' ').trim())
     .filter(Boolean)
     .join('\n')
-    .slice(0, 24000);
+    .slice(0, 20000);
 
   const out = [`URL: ${finalUrl}`];
   if (title) out.push(`Title: ${title}`);
   if (metas.description || metas['og:description']) out.push(`Description: ${metas.description || metas['og:description']}`);
   if (metas['og:site_name']) out.push(`Site: ${metas['og:site_name']}`);
   if (metas['og:image']) out.push(`Image: ${metas['og:image']}`);
+
+  // Visual & Design System section so Vertex can inspect real colors, fonts, nav & layout of live websites.
+  const designLines = [];
+  if (metas['theme-color']) designLines.push(`Theme Color: ${metas['theme-color']}`);
+  if (designTokens.fonts.length) designLines.push(`Fonts: ${designTokens.fonts.join(' | ')}`);
+  if (designTokens.colors.length) designLines.push(`Palette: ${designTokens.colors.join(', ')}`);
+  if (designTokens.vars.length) designLines.push(`CSS Variables:\n  ${designTokens.vars.join('\n  ')}`);
+  if (navItems.length) designLines.push(`Header / Nav Items: ${navItems.join(' · ')}`);
+  if (sections.length) designLines.push(`Layout Landmarks: ${sections.join(' -> ')}`);
+  if (designLines.length) out.push('\nVisual & Design System:\n' + designLines.join('\n'));
+
   if (headings.length) out.push('\nHeadings:\n' + headings.join('\n'));
   if (bodyText) out.push('\nPage Content:\n' + bodyText);
   if (links.length) out.push('\nKey Links:\n' + links.join('\n'));
-  return { title, text: out.join('\n').slice(0, 32000) };
+  return { title, text: out.join('\n').slice(0, 32000), design: designTokens };
 }
 
 async function fetchWebpage(rawUrl, extractLinks = true, fetchImpl = fetch) {
@@ -287,7 +405,22 @@ async function fetchWebpage(rawUrl, extractLinks = true, fetchImpl = fetch) {
     };
   }
   if (ct.includes('html') || /<html|<head|<body|<!doctype/i.test(raw.slice(0, 500))) {
-    const info = extractHtmlDetails(raw, finalUrl, extractLinks !== false);
+    // Best-effort fetch of primary external stylesheet so Vertex sees real CSS variables, palette & fonts.
+    const { sheets, googleFonts } = extractStylesheetUrls(raw, finalUrl);
+    let extraCss = '';
+    for (const sheetUrl of sheets.slice(0, 1)) {
+      try {
+        const cssRes = await fetchImpl(sheetUrl, {
+          redirect: 'follow',
+          headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'text/css,*/*;q=0.1' },
+          signal: AbortSignal.timeout(7000),
+        });
+        if (cssRes && cssRes.ok) {
+          extraCss = (await cssRes.text()).slice(0, 160000);
+        }
+      } catch { /* best-effort only */ }
+    }
+    const info = extractHtmlDetails(raw, finalUrl, extractLinks !== false, extraCss, googleFonts);
     return {
       text: info.text,
       meta: { kind: 'web', verb: 'Inspected', url: finalUrl, host: parsed.hostname, title: info.title || parsed.hostname },
@@ -520,15 +653,16 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
         case 'write_file': {
           const { full, rel } = resolveIn(args.path);
           if (isSecretPath(rel)) throw new Error('Refusing to write a secrets file (' + rel + ').');
-          const before = fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : '';
+          const existed = fs.existsSync(full);
+          const before = existed ? fs.readFileSync(full, 'utf8') : '';
           const after = String(args.content ?? '');
           fs.mkdirSync(path.dirname(full), { recursive: true });
           fs.writeFileSync(full, after);
           const d = diffText(rel, before, after);
           return {
             text: `Wrote ${rel} (+${d.added} -${d.removed})`,
-            change: { path: rel, added: d.added, removed: d.removed, diff: d.diff, before: before || null, existed: !!before },
-            meta: { kind: 'file', verb: before ? 'Edited' : 'Created', path: rel, added: d.added, removed: d.removed },
+            change: { path: rel, added: d.added, removed: d.removed, diff: d.diff, before: existed ? before : null, existed },
+            meta: { kind: 'file', verb: existed ? 'Edited' : 'Created', path: rel, added: d.added, removed: d.removed },
           };
         }
         case 'edit_file': {
@@ -545,7 +679,7 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
           const endLine = startLine + Math.max(0, String(args.newText ?? '').split('\n').length - 1);
           return {
             text: `Edited ${rel} (+${d.added} -${d.removed})`,
-            change: { path: rel, added: d.added, removed: d.removed, diff: d.diff, before: before || null, existed: !!before },
+            change: { path: rel, added: d.added, removed: d.removed, diff: d.diff, before, existed: true },
             meta: { kind: 'file', verb: 'Edited', path: rel, startLine, endLine, added: d.added, removed: d.removed },
           };
         }
@@ -571,8 +705,25 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
           const { full, rel } = resolveIn(args.path);
           if (isSecretPath(rel)) throw new Error('Refusing to delete a secrets file (' + rel + ').');
           if (!fs.existsSync(full) || !fs.statSync(full).isFile()) throw new Error(rel + ' does not exist or is not a file.');
+          let before = null;
+          let change;
+          try {
+            const st = fs.statSync(full);
+            if (st.size <= 512 * 1024) {
+              const buf = fs.readFileSync(full);
+              if (!buf.includes(0)) {
+                before = buf.toString('utf8');
+                const d = diffText(rel, before, '');
+                change = { path: rel, added: 0, removed: d.removed, diff: d.diff, before, existed: true };
+              }
+            }
+          } catch { /* binary/unreadable */ }
           fs.unlinkSync(full);
-          return { text: `Deleted ${rel}` };
+          return {
+            text: `Deleted ${rel}`,
+            ...(change ? { change } : {}),
+            meta: { kind: 'file', verb: 'Deleted', path: rel, added: 0, removed: change ? change.removed : 0 },
+          };
         }
         default:
           return { text: 'Unknown tool: ' + name, isError: true };

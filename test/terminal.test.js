@@ -91,11 +91,39 @@ test('chat roundtrip: user+assistant survive reopening store', () => {
   assert.match(loaded.messages[1].text, /Notion/);
 });
 
-test('terminal insights detect links and interactive prompts', () => {
-  const out = 'Visit https://auth.example.com/device to sign in\n? Port 8081 is already in use. Use port 8082 instead? (Y/n)\n';
+test('terminal insights detect auth links and prompts while ignoring npm/docs spam', () => {
+  const out = [
+    'added 120 packages from https://registry.npmjs.org/react',
+    '12 packages are looking for funding: https://opencollective.com/vite',
+    'See https://vitejs.dev/guide/ and https://github.com/vitejs/vite/issues/1',
+    'Visit https://auth.example.com/device to sign in',
+    '? Port 8081 is already in use. Use port 8082 instead? (Y/n)',
+  ].join('\n');
   const info = parseTerminalInsights(out);
   assert.deepEqual(info.links, ['https://auth.example.com/device']);
   assert.match(info.prompt, /Use port 8082 instead/);
+});
+
+test('regular web dev server omits QR code and broken mobile link (Expo-only QR)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-web-srv-'));
+  const scriptFile = path.join(dir, 'fake-vite.js');
+  fs.writeFileSync(scriptFile, [
+    'console.log("  VITE v5.0.0  ready in 200 ms");',
+    'console.log("  Local:   http://localhost:5173/");',
+    'console.log("  Network: http://192.168.1.55:5173/");',
+    'setInterval(function(){}, 1000);',
+  ].join('\n'));
+  const term = createTerminal({ getRoot: () => dir, homeDir: dir });
+  try {
+    const res = await term.startServer(`node "${scriptFile}"`, { readyTimeoutMs: 5000 });
+    assert.equal(res.ok, true);
+    assert.equal(res.url, 'http://localhost:5173/');
+    assert.equal(res.expUrl, null);
+    assert.equal(res.qrSvg, null);
+    assert.equal(res.networkUrl, null);
+  } finally {
+    term.stopServer();
+  }
 });
 
 test('stopAll stops running foreground command cleanly', async () => {

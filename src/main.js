@@ -298,8 +298,10 @@ function registerIpc() {
       + '. Running dev servers: '
       + (runningServers.length ? runningServers.map((x) => `${x.command} at ${x.expUrl || x.url || 'starting'}`).join('; ') : 'none')
       + '. Platform: ' + process.platform + (process.platform === 'win32' ? ' (terminal is cmd.exe; && works)' : '')
-      + '. Answer questions about MCPs/servers/status directly from this state — do not list files or start/stop servers unless the user asks. '
-      + 'Never restart a running server unless asked. When a task finishes, end with a short completion summary: what was done, server URL/QR if any, files changed.';
+      + '. STRICT RULES: (1) Only do what the user asked — NEVER start a local dev server unless explicitly requested, and NEVER restart an already-running server unless asked. '
+      + '(2) Answer status questions directly from this live state. '
+      + '(3) For any coding/scaffolding task, ALWAYS build proper nested production folder structures, install required dependencies automatically unless the user explicitly forbade it, and ALWAYS run a verification check (syntax/build/lint/test) in terminal to confirm ZERO errors BEFORE telling the user the task is completed. '
+      + '(4) When finished, give a concise summary: what was built/verified, files changed, and server URL only if a server was requested.';
     messages = [...messages];
     const sysIdx = messages.findIndex((m) => m.role === 'system');
     if (sysIdx >= 0) messages[sysIdx] = { ...messages[sysIdx], content: messages[sysIdx].content + '\n' + contextNote };
@@ -568,8 +570,21 @@ function registerIpc() {
     if (!root || !rel) throw new Error('No project selected.');
     const full = path.join(root, rel);
     filesApi.assertInside ? filesApi.assertInside(root, full) : null;
-    if (!existed || before == null) { try { fs.unlinkSync(full); } catch { /* already gone */ } }
-    else { fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, before); }
+    if (!existed || before == null) {
+      try { fs.unlinkSync(full); } catch { /* already gone */ }
+      // Prune empty newly-created parent folders safely inside project root.
+      let dir = path.dirname(full);
+      const normRoot = path.resolve(root);
+      while (path.resolve(dir) !== normRoot && path.resolve(dir).startsWith(normRoot + path.sep)) {
+        try {
+          if (fs.readdirSync(dir).length === 0) { fs.rmdirSync(dir); dir = path.dirname(dir); }
+          else break;
+        } catch { break; }
+      }
+    } else {
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, before);
+    }
     return true;
   });
   ipcMain.handle('mcp:connectCardResponse', (_e, { cardId, connected }) => {

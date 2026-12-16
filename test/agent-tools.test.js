@@ -177,3 +177,44 @@ test('system-wide run_terminal outside project folder always requires permission
   assert.equal(resolveToolPermission(runTool, { preset: 'Turbo' }, { command: 'cd .. && dir' }, projRoot), 'ask');
   assert.equal(resolveToolPermission(runTool, { preset: 'Turbo' }, { command: 'node -v' }, null), 'ask');
 });
+
+test('fetch_webpage extracts live visual design system (theme-color, external CSS tokens, fonts, nav) and rollback tracks empty/deleted files', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-design-'));
+  const fakeFetch = async (url) => {
+    if (String(url).endsWith('/styles.css')) {
+      return {
+        ok: true,
+        url,
+        headers: { get: () => 'text/css' },
+        text: async () => ':root { --brand: #6366f1; --surface: #0f172a; } body { font-family: "Inter", sans-serif; color: #f8fafc; }',
+      };
+    }
+    return {
+      ok: true,
+      url,
+      headers: { get: () => 'text/html; charset=utf-8' },
+      text: async () => '<!doctype html><html><head><title>Nova UI</title><meta name="theme-color" content="#0f172a">'
+        + '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;700&display=swap">'
+        + '<link rel="stylesheet" href="/styles.css"></head>'
+        + '<body><header class="site-header"><a href="/">Nova</a><a href="/pricing">Pricing</a><button>Get Started</button></header>'
+        + '<main><section id="hero"><h1>Build Faster</h1></section></main><footer>Footer</footer></body></html>',
+    };
+  };
+  const ex = createBuiltinExecutor({ getRoot: () => dir, homeDir: dir, onOutput: () => {}, fetchImpl: fakeFetch });
+  const web = await ex.execute('fetch_webpage', { url: 'https://nova.example.com' });
+  assert.match(web.text, /Visual & Design System:/);
+  assert.match(web.text, /Theme Color: #0f172a/);
+  assert.match(web.text, /Plus Jakarta Sans/);
+  assert.match(web.text, /--brand: #6366f1/);
+  assert.match(web.text, /Header \/ Nav Items: Nova · Pricing · \[CTA: Get Started\]/);
+  assert.match(web.text, /<header \.site-header>/);
+
+  // Empty existing file rollback tracking + delete_file rollback metadata
+  fs.writeFileSync(path.join(dir, 'empty.txt'), '');
+  const w = await ex.execute('write_file', { path: 'empty.txt', content: 'filled\n' });
+  assert.equal(w.change.existed, true);
+  assert.equal(w.change.before, '');
+  const d = await ex.execute('delete_file', { path: 'empty.txt' });
+  assert.equal(d.change.existed, true);
+  assert.equal(d.change.before, 'filled\n');
+});

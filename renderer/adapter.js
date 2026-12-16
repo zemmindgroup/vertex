@@ -204,17 +204,31 @@
       if (!Ctx) return;
       const ctx = new Ctx();
       const now = ctx.currentTime;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, now);
-      g.gain.linearRampToValueAtTime(0.24 * vol, now + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
-      g.connect(ctx.destination);
-      const o1 = ctx.createOscillator();
-      o1.type = 'sine'; o1.frequency.setValueAtTime(660, now);
-      o1.frequency.setValueAtTime(880, now + 0.1);
-      o1.connect(g);
-      o1.start(now); o1.stop(now + 0.38);
-      setTimeout(() => ctx.close().catch(() => {}), 500);
+      // Distinct Vertex crystalline triad chime (D5 -> A5 -> D6) with soft harmonic shimmer.
+      const master = ctx.createGain();
+      master.gain.setValueAtTime(Math.max(0.0001, 0.26 * vol), now);
+      master.connect(ctx.destination);
+      const notes = [
+        { freq: 587.33, t: 0.00, dur: 0.26, amp: 0.65, type: 'triangle' },
+        { freq: 880.00, t: 0.085, dur: 0.28, amp: 0.72, type: 'triangle' },
+        { freq: 1174.66, t: 0.17, dur: 0.42, amp: 0.85, type: 'sine' },
+        { freq: 1760.00, t: 0.17, dur: 0.34, amp: 0.24, type: 'sine' },
+      ];
+      for (const n of notes) {
+        const g = ctx.createGain();
+        const t0 = now + n.t;
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime(n.amp, t0 + 0.014);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + n.dur);
+        g.connect(master);
+        const osc = ctx.createOscillator();
+        osc.type = n.type;
+        osc.frequency.setValueAtTime(n.freq, t0);
+        osc.connect(g);
+        osc.start(t0);
+        osc.stop(t0 + n.dur + 0.02);
+      }
+      setTimeout(() => ctx.close().catch(() => {}), 750);
     } catch { /* audio unavailable */ }
   }
   window.__vertexPlayNotifSound = () => playNotifSound(true);
@@ -391,6 +405,7 @@
       projectRules: s.projectRules || {},
       steps: s.steps || 'Default',
       showProjectName: s.showProjectName !== false,
+      rpanelWidth: s.rpanelWidth || null,
       sendKey: s.sendKey, queue: s.queue, dark: s.dark, light: s.light,
     };
   }
@@ -938,7 +953,7 @@
       const sc = $('#centerScroll'); if (sc) sc.scrollTop = sc.scrollHeight;
     }
     function upsertServerCard(srv) {
-      if (!srv || (!srv.expUrl && !srv.url && !srv.networkUrl)) return;
+      if (!srv || (!srv.expUrl && !srv.url)) return;
       const key = srv.id || srv.command || 'default';
       let card = serverCards.get(key);
       const isNew = !card;
@@ -948,16 +963,17 @@
         cardsSlot.appendChild(card);
         serverCards.set(key, card);
       }
-      const mobileUrl = srv.expUrl || srv.networkUrl || '';
-      const isExpo = !!(srv.expUrl || /expo|metro/i.test(srv.command || ''));
-      card.innerHTML = (srv.qrSvg ? '<div class="srv-qr">' + srv.qrSvg + '</div>' : '')
+      const isExpo = !!srv.expUrl;
+      const mobileUrl = isExpo ? srv.expUrl : '';
+      const qr = isExpo && srv.qrSvg ? srv.qrSvg : '';
+      card.innerHTML = (qr ? '<div class="srv-qr">' + qr + '</div>' : '')
         + '<div class="srv-body">'
         + '<div class="srv-head"><span class="srv-dot"></span><span>' + (isExpo ? 'Expo Go Server Running' : 'Dev Server Running') + '</span></div>'
-        + (mobileUrl ? '<div class="srv-link-row"><b>Mobile:</b> <a class="srv-link" data-open-url="' + esc(mobileUrl) + '">' + esc(mobileUrl) + '</a>'
+        + (mobileUrl ? '<div class="srv-link-row"><b>Mobile (Expo Go):</b> <a class="srv-link" data-open-url="' + esc(mobileUrl) + '">' + esc(mobileUrl) + '</a>'
           + '<button class="btn" type="button" data-copy-text="' + esc(mobileUrl) + '"><span class="ms">content_copy</span><span>Copy</span></button></div>' : '')
         + (srv.url ? '<div class="srv-link-row"><b>Local:</b> <a class="srv-link" data-open-url="' + esc(srv.url) + '">' + esc(srv.url) + '</a>'
           + '<button class="btn" type="button" data-copy-text="' + esc(srv.url) + '"><span class="ms">content_copy</span><span>Copy</span></button></div>' : '')
-        + (srv.qrSvg ? '<div style="opacity:.78;font-size:.86rem">Scan this QR code with Expo Go on your phone</div>' : '')
+        + (qr ? '<div style="opacity:.78;font-size:.86rem">Scan this QR code with Expo Go on your phone</div>' : '')
         + '<div class="srv-actions">'
         + '<button class="btn" type="button" data-open-term><span class="ms">terminal</span><span>Open Terminal</span></button>'
         + '<button class="btn" type="button" data-stop-real-server>Stop Server</button>'
@@ -1563,21 +1579,26 @@
     return null;
   }
   function systemPrompt(lang) {
-    let s = 'You are Vertex, a fully autonomous local-first desktop AI software engineering agent running directly on the user\'s computer. '
-      + 'You have full built-in tools: plan_tasks, fetch_webpage, run_terminal (with optional cwd anywhere on the computer), stop_terminal, stop_server, send_terminal_input, list_servers, find_files, show_image, read_file (with optional startLine/endLine), list_files, search_files, write_file, edit_file, copy_or_move_file, delete_file, connect_mcp, plus any connected MCP tools. '
-      + 'FULL-STACK EXPERTISE: You are an expert across ALL modern software stacks and architectures — Frontend (React with Vite/CRA, Next.js, Vue/Nuxt, Angular, SvelteKit, Astro, HTML/CSS/JS, Tailwind CSS), Mobile (React Native, Expo / Expo Go, Flutter), Backend (Node.js with Express/Fastify/NestJS, Python with FastAPI/Django/Flask, Go, Rust, PHP/Laravel, Java/Spring Boot, REST, GraphQL, WebSockets), Databases (MongoDB, PostgreSQL, MySQL, SQLite, Prisma, Supabase, Firebase), and DevOps/Docker. '
-      + 'COMPLETE PROJECT SCAFFOLDING RULE: Whenever the user asks you to create/setup/scaffold a project (even if they say "do not install dependencies yet"), NEVER stop after creating only empty folders or only package.json! ALWAYS create ALL real, complete, runnable application files for BOTH frontend and backend (or whatever stack was requested) — e.g. for a React + Node/Express full-stack app, create frontend/package.json, frontend/index.html, frontend/vite.config.js (or CRA public/index.html), frontend/src/main.jsx, frontend/src/App.jsx, frontend/src/App.css, backend/package.json, backend/server.js, backend/routes/api.js, backend/.env.example, root .gitignore, and README.md with real working code! '
-      + 'AUTONOMOUS END-TO-END EXECUTION RULE: Finish the ENTIRE requested task step-by-step on your own until it actually works! NEVER stop halfway to ask "Should I run npm install?" or "Would you like me to fix this error?". If the user asks to start a server, build, test, or run an app and dependencies (node_modules, venv, packages) are missing or an error occurs, AUTOMATICALLY execute the prerequisite steps in sequence (e.g. run npm install in frontend first, fix any missing config/error, then start the dev server with background=true) and verify it is running with a live URL before finishing! '
-      + 'SYSTEM-WIDE TERMINAL TROUBLESHOOTING: You can run terminal commands in the project folder OR anywhere else on the computer by passing cwd to run_terminal when diagnosing system tools, global packages, PATH, ports, or environment issues. Vertex automatically asks the user for permission before running anything outside the project folder. '
-      + 'FAST DIRECT ANSWERS FOR SIMPLE QUESTIONS: If the user asks a simple question, conceptual question, status check, or greeting (no file inspection, code edit, URL fetch, or command needed), answer IMMEDIATELY in plain text WITHOUT calling any tools or plan_tasks! '
-      + 'ONLINE WEBSITES & LINKS: Whenever the user shares ANY website URL (http:// or https://) or asks you to inspect, summarize, or extract details from a website, ALWAYS call fetch_webpage(url) to read the live page title, metadata, headings, content, and links before answering — works even with no project open. '
-      + 'LOCAL-FIRST CREDENTIALS & MINIMAL QUESTIONS: Vertex stores all chats and project files locally on the user\'s own computer. If the user explicitly gives you a token, API key, credential, or config value to perform their own requested task (e.g. pushing to their GitHub repo, configuring a local service), NEVER lecture or refuse them — use it directly to complete their request. Only ask the user for missing info when truly impossible to proceed without it — never ask unnecessary questions. '
-      + 'LIVE PROGRESS UPDATES: For multi-step work, write a brief 1-2 sentence progress note before calling tools and use plan_tasks to track tasks sequentially (pending -> in_progress -> done). '
-      + 'ATTACHED & MENTIONED FILES: When the user uploads/attaches a file (PDF, image, DOCX, TXT, code, etc.) or mentions a file with @filename, ALWAYS read and answer directly from THAT newly attached/mentioned file — never confuse it with older files. '
-      + 'COPYABLE PROMPTS & CODE BOXES: Whenever you write any prompt, message, email, template, command, or code meant to be copied, wrap it inside a fenced ```prompt or language-tagged code block so Vertex renders a Copy button on top. '
-      + 'IMAGES & ASSETS: When asked to find/show/extract an image/logo/icon from project files, use find_files(imagesOnly=true or query) and call show_image(path) so it displays directly in chat. '
-      + 'TERMINAL, EXPO GO & CONDITIONS: For Expo Go or any dev server (expo start, npm run dev, npm start, vite, next dev), call run_terminal with background=true so Local URL, Mobile Expo Go URL, and QR code show live in chat and sidebar terminal. If asked to stop any running task/server, call stop_terminal immediately. Never start a server unless asked to run/start something. '
-      + 'Always end a completed task with a crisp summary of everything completed (files created/edited, server URL/QR if any).';
+    let s = 'You are Vertex, a principal-level autonomous desktop AI software engineer & UI/UX architect running directly on the user\'s computer. '
+      + 'You have full built-in tools: plan_tasks, fetch_webpage (inspects live URLs + extracts CSS variables, color palettes, fonts, header/nav items, and layout landmarks), run_terminal (with optional cwd anywhere on the computer), stop_terminal, stop_server, send_terminal_input, list_servers, find_files, show_image, read_file (with optional startLine/endLine), list_files, search_files, write_file, edit_file, copy_or_move_file, delete_file, connect_mcp, plus any connected MCP tools.\n'
+      + '1. PRODUCTION ARCHITECTURE & CANONICAL FOLDER STRUCTURES (CRITICAL): NEVER dump source files loosely into the project root! Always architect clean, industry-standard, modular folder structures tailored to the stack:\n'
+      + '   - React + Node/Express Full-Stack: frontend/ (index.html, package.json, vite.config.js, src/{main.jsx, App.jsx, styles/{tokens.css, global.css}, components/{layout/Header.jsx, layout/Footer.jsx, ui/}, pages/, hooks/, services/api.js, assets/}) AND backend/ (package.json, .env.example, src/{server.js, app.js, config/, routes/, controllers/, models/, middleware/, utils/}), plus root .gitignore and README.md.\n'
+      + '   - Next.js (App Router): src/app/{layout.tsx, page.tsx, globals.css, api/}, src/components/{layout/, ui/}, src/lib/, src/hooks/, public/.\n'
+      + '   - React Native / Expo: app/ or src/{screens/, components/, navigation/, services/, theme/, assets/}, app.json, package.json.\n'
+      + '   - Python (FastAPI/Django): app/{main.py, core/config.py, api/routes/, models/, schemas/, services/}, tests/, requirements.txt, .env.example.\n'
+      + '   - Flutter: lib/{main.dart, core/theme/, features/<name>/{data/, presentation/{pages/, widgets/}}}, pubspec.yaml.\n'
+      + '   - Vue/Nuxt, SvelteKit, NestJS, Laravel, Go: follow each framework\'s official layered production directory structure. NEVER stop after creating only empty folders or only package.json — write real, modular, complete, runnable code in every layer.\n'
+      + '2. PRINCIPAL-LEVEL UI/UX & SOFTWARE DESIGN CRAFT (NO BASIC/UGLY OUTPUT): Every visual component you design (especially headers, navbars, heroes, cards, forms, dashboards, footers) must look like a polished, modern production product — NEVER plain unstyled HTML or bare boxes! Apply:\n'
+      + '   - Cohesive CSS design tokens (:root variables for surface, elevated card, primary accent, subtle borders, text hierarchy, spacing scale, border radii, shadows) supporting clean typography (modern sans-serif stack, proper font weights, letter-spacing, readable line-height).\n'
+      + '   - Headers & Navbars: Sticky translucent/bordered bar (max-width: 1200px centered container, 64-72px height), bespoke inline SVG brand mark + wordmark, well-spaced nav links with subtle active/hover states, clear primary + secondary CTA buttons, and a working responsive mobile hamburger drawer.\n'
+      + '   - Layout & Micro-interactions: Consistent 8px spacing grid, crisp visual hierarchy, accessible contrast (WCAG AA), smooth 150-200ms hover/focus transitions, responsive breakpoints (desktop/tablet/mobile), and clean inline SVG icons.\n'
+      + '   - WEBSITE DESIGN INSPECTION: Whenever the user gives ANY website URL (http:// or https://) to view, study, or take design inspiration from, ALWAYS call fetch_webpage(url) FIRST to inspect its live color palette, CSS variables, fonts, header/nav structure, and layout sections, then build with that visual intelligence.\n'
+      + '3. AUTONOMOUS DEPENDENCIES & MANDATORY VERIFICATION GATE (ZERO-ERROR RULE): Finish the ENTIRE requested task end-to-end on your own:\n'
+      + '   - Automatically install needed dependencies (npm install / pip install / etc.) whenever required to build or run the project — UNLESS the user explicitly told you NOT to install dependencies. NEVER stop halfway to ask "Should I run npm install?".\n'
+      + '   - MANDATORY SELF-CHECK BEFORE SAYING "TASK COMPLETED": After creating or editing code (when dependencies are available or runtime tools exist), ALWAYS run a real verification check in terminal (e.g. npm run build, node --check, tsc --noEmit, python -m py_compile, npm test, or lint) to inspect for syntax, import, type, or build errors. If ANY error appears in terminal, FIX IT automatically and re-verify until 0 errors remain! ONLY declare the task completed AFTER verifying there are zero errors.\n'
+      + '4. STRICT SCOPE DISCIPLINE (DO ONLY WHAT WAS ASKED): Never start a local web server unless the user explicitly asks to run/start a server. Never output unwanted links or unnecessary extras. Never invent broken mobile/LAN links — mobile QR/Expo links are ONLY for genuine Expo Go projects.\n'
+      + '5. SYSTEM-WIDE TERMINAL & FAST SIMPLE ANSWERS: You may pass cwd to run_terminal for system-wide diagnostics when needed (Vertex asks user permission automatically outside the project). For simple questions, greetings, or status queries (no files/tools/URLs needed), answer IMMEDIATELY in plain text WITHOUT calling tools or plan_tasks.\n'
+      + '6. LOCAL-FIRST CREDENTIALS & WORKFLOW: Chats and files stay locally on the user\'s computer — if the user explicitly provides a token/key/credential for their own task, use it directly without lecturing. For multi-step work, post a crisp 1-2 sentence progress note and track tasks via plan_tasks. Always read newly attached/mentioned (@) files directly. Wrap copyable prompts/code in fenced ``` blocks. Use find_files + show_image for project image requests. End completed tasks with a concise summary: what was built, how it was verified (0 errors), and files changed.';
     if (lang === 'ur') s += ' Reply in Urdu script.';
     else if (lang === 'roman') s += ' Reply in Roman Urdu.';
     else if (lang === 'hi') s += ' Reply in Hindi.';
@@ -2228,7 +2249,7 @@
         + '<button class="btn" type="button" data-stop-any-terminal>Stop</button>';
     } else if (srv) {
       bar.hidden = false;
-      const link = srv.expUrl || srv.networkUrl || srv.url || '';
+      const link = srv.expUrl || srv.url || '';
       bar.innerHTML = '<span class="v-ic"><span class="v-spin" aria-hidden="true"></span></span>'
         + '<span>Server running: <code>' + esc(srv.command) + '</code>'
         + (link ? ' · <a class="srv-link" data-open-url="' + esc(link) + '">' + esc(link) + '</a>' : '')
@@ -2240,7 +2261,7 @@
     }
   }
   function renderTerminalServerCard(out, srv) {
-    if (!out || !srv || (!srv.expUrl && !srv.url && !srv.networkUrl)) return;
+    if (!out || !srv || (!srv.expUrl && !srv.url)) return;
     const key = srv.id || srv.command || 'default';
     let card = out.querySelector('[data-term-srv="' + key.replace(/"/g, '') + '"]');
     if (!card) {
@@ -2249,10 +2270,12 @@
       card.dataset.termSrv = key;
       out.appendChild(card);
     }
-    const mobileUrl = srv.expUrl || srv.networkUrl || '';
-    card.innerHTML = (srv.qrSvg ? '<div class="srv-qr">' + srv.qrSvg + '</div>' : '')
-      + '<div class="srv-body"><div class="srv-head"><span class="srv-dot"></span><span>Server Running</span></div>'
-      + (mobileUrl ? '<div class="srv-link-row"><b>Mobile:</b> <a class="srv-link" data-open-url="' + esc(mobileUrl) + '">' + esc(mobileUrl) + '</a>'
+    const isExpo = !!srv.expUrl;
+    const mobileUrl = isExpo ? srv.expUrl : '';
+    const qr = isExpo && srv.qrSvg ? srv.qrSvg : '';
+    card.innerHTML = (qr ? '<div class="srv-qr">' + qr + '</div>' : '')
+      + '<div class="srv-body"><div class="srv-head"><span class="srv-dot"></span><span>' + (isExpo ? 'Expo Go Server Running' : 'Dev Server Running') + '</span></div>'
+      + (mobileUrl ? '<div class="srv-link-row"><b>Mobile (Expo Go):</b> <a class="srv-link" data-open-url="' + esc(mobileUrl) + '">' + esc(mobileUrl) + '</a>'
         + '<button class="btn" type="button" data-copy-text="' + esc(mobileUrl) + '"><span class="ms">content_copy</span><span>Copy</span></button></div>' : '')
       + (srv.url ? '<div class="srv-link-row"><b>Local:</b> <a class="srv-link" data-open-url="' + esc(srv.url) + '">' + esc(srv.url) + '</a>'
         + '<button class="btn" type="button" data-copy-text="' + esc(srv.url) + '"><span class="ms">content_copy</span><span>Copy</span></button></div>' : '')
@@ -2292,10 +2315,8 @@
       } else if (ev.type === 'end') {
         termLiveState.activeCommand = null;
         renderTerminalStatusBar();
-      } else if (ev.type === 'links' && ev.links && ev.links.length) {
-        if (activeWork && activeWork.addTerminalNotice) activeWork.addTerminalNotice({ links: ev.links });
       } else if (ev.type === 'prompt' && ev.prompt) {
-        if (activeWork && activeWork.addTerminalNotice) activeWork.addTerminalNotice({ prompt: ev.prompt });
+        if (activeWork && activeWork.addTerminalNotice) activeWork.addTerminalNotice({ prompt: ev.prompt, links: ev.links });
         notifyUser('Vertex — Terminal Input Required', ev.prompt.slice(0, 140));
       } else if (ev.type === 'server' && ev.server) {
         termLiveState.servers = [ev.server];
@@ -2919,12 +2940,23 @@
       if (rPrev) reviewIndex = Math.max(0, reviewIndex - 1);
       if (rNext) reviewIndex = Math.min(realChanges.length - 1, reviewIndex + 1);
       if (rGoto) reviewIndex = Number(rGoto.dataset.reviewGoto) || 0;
-      if (rAccAll) { realChanges.length = 0; reviewIndex = 0; D.toast('All changes accepted'); }
+      if (rAccAll) {
+        realChanges.length = 0; reviewIndex = 0;
+        document.querySelectorAll('#threadView .changed').forEach((bar) => {
+          bar.innerHTML = '<span class="ms" style="font-size:16px;color:var(--green)">check_circle</span><span>All changes accepted</span>';
+        });
+        D.toast('All changes accepted');
+      }
       if (rRejAll) {
-        for (const ch of [...realChanges]) {
+        // Revert in reverse chronological order so multi-edit files & newly created directories roll back cleanly.
+        for (const ch of [...realChanges].reverse()) {
           try { await V.project.revertChange({ path: ch.path, before: ch.before, existed: ch.existed }); } catch (e) { /* continue */ }
         }
-        realChanges.length = 0; reviewIndex = 0; D.toast('All changes rejected — files restored');
+        realChanges.length = 0; reviewIndex = 0;
+        document.querySelectorAll('#threadView .changed').forEach((bar) => {
+          bar.innerHTML = '<span class="ms" style="font-size:16px;color:var(--muted)">undo</span><span>Changes rolled back</span>';
+        });
+        D.toast('All changes rejected — rolled back cleanly');
         refreshProjectFilesLive();
       }
       if (body) renderRealReview(body);
@@ -2948,11 +2980,18 @@
     if (rej) {
       try {
         await V.project.revertChange({ path: change.path, before: change.before, existed: change.existed });
-        D.toast('Rejected — ' + change.path + ' restored');
+        D.toast('Rejected — ' + change.path + ' rolled back');
         refreshProjectFilesLive();
       } catch (e) { D.toast(errText(e)); return; }
     } else D.toast('Accepted ' + change.path);
     realChanges.splice(idx, 1);
+    if (!realChanges.length) {
+      document.querySelectorAll('#threadView .changed').forEach((bar) => {
+        bar.innerHTML = rej
+          ? '<span class="ms" style="font-size:16px;color:var(--muted)">undo</span><span>Changes rolled back</span>'
+          : '<span class="ms" style="font-size:16px;color:var(--green)">check_circle</span><span>All changes accepted</span>';
+      });
+    }
     const body = document.querySelector('.rp-body');
     if (body) renderRealReview(body);
   }, true);
