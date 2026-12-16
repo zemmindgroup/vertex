@@ -138,3 +138,63 @@ test('stopAll stops running foreground command cleanly', async () => {
   const res = await running;
   assert.notEqual(res.code, 0);
 });
+
+test('isServerCommand ignores build/install commands and recognizes backend/prefixed dev servers', () => {
+  assert.equal(isServerCommand('npx vite build'), false);
+  assert.equal(isServerCommand('npm install vite'), false);
+  assert.equal(isServerCommand('node --check server.js'), false);
+  assert.equal(isServerCommand('npm run build'), false);
+  assert.equal(isServerCommand('npm --prefix frontend run dev'), true);
+  assert.equal(isServerCommand('node backend/server.js'), true);
+  assert.equal(isServerCommand('python manage.py runserver'), true);
+});
+
+test('real HTTP server stays alive after chat AbortSignal, supports multi-server, and catches post-banner crashes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-live-srv-'));
+  const feDir = path.join(dir, 'frontend');
+  const beDir = path.join(dir, 'backend');
+  fs.mkdirSync(feDir); fs.mkdirSync(beDir);
+  const mkHttp = (label) => `
+const http = require('http');
+const s = http.createServer((req, res) => { res.writeHead(200); res.end('${label}'); });
+s.listen(0, '127.0.0.1', () => {
+  console.log('Local: http://127.0.0.1:' + s.address().port);
+});
+`;
+  fs.writeFileSync(path.join(feDir, 'server.js'), mkHttp('FE_OK'));
+  fs.writeFileSync(path.join(beDir, 'server.js'), mkHttp('BE_OK'));
+  fs.writeFileSync(path.join(dir, 'crash.js'), `
+console.log('Local: http://127.0.0.1:19991');
+setTimeout(() => { console.error('FATAL CRASH'); process.exit(1); }, 80);
+`);
+
+  const term = createTerminal({ getRoot: () => dir, homeDir: dir });
+  try {
+    // 1. Start frontend with an AbortController and abort AFTER startServer resolves — server MUST stay alive!
+    const ctrl = new AbortController();
+    const fe = await term.startServer('node server.js', { cwd: feDir, signal: ctrl.signal, readyTimeoutMs: 10000 });
+    assert.equal(fe.ok, true);
+    assert.equal(fe.verified, true);
+    assert.equal(fe.httpStatus, 200);
+    ctrl.abort(); // Simulate chat turn ending / later interruption
+    await new Promise((r) => setTimeout(r, 150));
+
+    // 2. Start backend simultaneously — BOTH servers MUST stay alive and verified!
+    const be = await term.startServer('node server.js', { cwd: beDir, readyTimeoutMs: 10000 });
+    assert.equal(be.ok, true);
+    assert.equal(be.verified, true);
+    assert.equal(be.httpStatus, 200);
+
+    const live = await term.verifyServers();
+    assert.equal(live.length, 2);
+    assert.ok(live.every((s) => s.alive && s.reachable && s.httpStatus === 200));
+
+    // 3. Server that prints a URL and crashes immediately MUST return ok: false!
+    const bad = await term.startServer(`node "${path.join(dir, 'crash.js')}"`, { cwd: dir, readyTimeoutMs: 5000 });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.exited, true);
+    assert.match(bad.output, /FATAL CRASH/);
+  } finally {
+    await term.stopServer();
+  }
+});

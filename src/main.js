@@ -324,12 +324,14 @@ function registerIpc() {
       },
       onServer: (res) => {
         if (win && !win.isDestroyed()) win.webContents.send('chat:step', {
-          status: res.ok === false ? 'error' : (res.ready || res.expUrl || res.url ? 'done' : 'running'),
+          status: res.ok === false ? 'error' : (res.verified || res.ready || res.expUrl || res.url ? 'done' : 'running'),
           serverId: 'vertex', toolName: 'server',
-          detail: res.ok === false ? 'Server failed' : (res.expUrl ? 'Expo Go server ready' : (res.url ? 'Server running' : 'Starting server…')),
+          detail: res.ok === false ? 'Server failed' : (res.expUrl ? 'Expo Go server ready' : (res.verified ? 'Server verified running' : (res.url ? 'Server running' : 'Starting server…'))),
           server: {
             id: res.id, url: res.url, expUrl: res.expUrl, networkUrl: res.networkUrl,
-            qrSvg: res.qrSvg, command: res.command, ready: !!res.ready, ok: res.ok !== false,
+            qrSvg: res.qrSvg, command: res.command, ready: !!res.ready,
+            verified: !!res.verified, httpStatus: res.httpStatus || null,
+            running: res.ok !== false && !res.exited, ok: res.ok !== false,
           },
         });
       },
@@ -531,7 +533,7 @@ function registerIpc() {
     platform: process.platform,
   }));
   ipcMain.handle('terminal:clearLog', () => { terminal.clearLog(); return true; });
-  ipcMain.handle('terminal:stopServer', () => terminal.stopServer());
+  ipcMain.handle('terminal:stopServer', (_e, { id } = {}) => terminal.stopServer(id));
   ipcMain.handle('terminal:stopAll', () => terminal.stopAll());
   ipcMain.handle('terminal:sendInput', (_e, { input } = {}) => terminal.sendInput(input));
   ipcMain.handle('shell:openExternal', (_e, { url } = {}) => {

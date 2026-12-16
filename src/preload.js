@@ -73,7 +73,7 @@ contextBridge.exposeInMainWorld('vertex', {
     run: (command, runId) => ipcRenderer.invoke('terminal:run', { command, runId }),
     state: () => ipcRenderer.invoke('terminal:state'),
     clearLog: () => ipcRenderer.invoke('terminal:clearLog'),
-    stopServer: () => ipcRenderer.invoke('terminal:stopServer'),
+    stopServer: (id) => ipcRenderer.invoke('terminal:stopServer', { id }),
     stopAll: () => ipcRenderer.invoke('terminal:stopAll'),
     sendInput: (input) => ipcRenderer.invoke('terminal:sendInput', { input }),
     onChunk: (fn) => ipcRenderer.on('terminal:chunk', (_e, data) => fn(data)),

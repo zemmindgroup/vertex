@@ -6,6 +6,9 @@
    stop kills the whole process tree. Emits live events so both the
    sidebar Terminal panel and chat cards stay in sync in real time. */
 const fs = require('fs');
+const http = require('http');
+const https = require('https');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -24,9 +27,70 @@ function stripAnsi(text) {
   return String(text || '').replace(ANSI_RE, '');
 }
 
-const SERVER_RE = /\b(expo\s+(start|go)|metro|vite|next\s+(dev|start)|nuxt\s+dev|webpack(-dev-server|\s+serve)|react-scripts\s+start|ng\s+serve|astro\s+dev|remix\s+dev|gatsby\s+develop|http-server|serve\s+-|live-server|nodemon|tsx\s+watch|ts-node-dev|flask\s+run|uvicorn|gunicorn|rails\s+(s|server)|php\s+artisan\s+serve|dotnet\s+watch|hugo\s+server|jekyll\s+serve|npm\s+(run\s+)?(dev|start|serve)|yarn\s+(dev|start|serve)|pnpm\s+(dev|start|serve)|bun\s+(run\s+)?(dev|start))\b/i;
+const NON_SERVER_RE = /\b(?:(?:npm|yarn|pnpm|bun)\s+(?:--prefix\s+\S+\s+)?(?:install|i|add|remove|uninstall|ci|update|audit|outdated|test|lint|format|typecheck|run\s+(?:build|test|lint|check|typecheck|format))|(?:vite|next|nuxt|astro|webpack|expo)\s+(?:build|export|lint|typecheck|info|doctor|prebuild|install|config|--version|-v|--help|-h)|node\s+(?:--check|-c|-v|--version|-e|--eval)|npx\s+(?:tsc|eslint|prettier|jest|vitest|create-))\b/i;
+const SERVER_RE = /\b(?:expo\s+(?:start|go)|metro|(?:npx\s+)?vite(?:\s+(?:dev|preview|serve))?(?:\s|$)|next\s+(?:dev|start)|nuxt\s+dev|webpack(?:-dev-server|\s+serve)|react-scripts\s+start|ng\s+serve|astro\s+dev|remix\s+dev|gatsby\s+develop|http-server|serve\s+-|live-server|nodemon|tsx\s+watch|ts-node-dev|flask\s+run|uvicorn|gunicorn|python3?\s+manage\.py\s+runserver|rails\s+(?:s|server)|php\s+artisan\s+serve|dotnet\s+watch|hugo\s+server|jekyll\s+serve|(?:npm|yarn|pnpm|bun)\s+(?:(?:--prefix|-C)\s+(?:"[^"]+"|'[^']+'|\S+)\s+)?(?:run\s+)?(?:dev|start|serve|preview)(?:\s|$)|node\s+(?:[\w./\\-]+\/)?(?:server|app|index|main)\.(?:m|c)?js(?:\s|$))/i;
 function isServerCommand(command) {
-  return SERVER_RE.test(String(command || ''));
+  const s = String(command || '').trim();
+  if (!s) return false;
+  // Never misclassify build/install/check/version commands (e.g. `npx vite build`, `npm install vite`) as dev servers!
+  if (NON_SERVER_RE.test(s)) return false;
+  return SERVER_RE.test(s);
+}
+
+function probeTcpPort(port, host = '127.0.0.1', timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const p = Number(port);
+    if (!p || p < 1 || p > 65535) return resolve({ reachable: false, error: 'Invalid port' });
+    let done = false;
+    const finish = (res) => { if (done) return; done = true; try { sock.destroy(); } catch { /* noop */ } resolve(res); };
+    const sock = net.createConnection({ host, port: p });
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => finish({ reachable: true, host, port: p }));
+    sock.once('timeout', () => finish({ reachable: false, error: `Timeout connecting to ${host}:${p}` }));
+    sock.once('error', (err) => finish({ reachable: false, error: err.code || err.message || 'Connection refused' }));
+  });
+}
+
+function probeServerLive(url, port, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    if (url && /^https?:\/\//i.test(String(url))) {
+      let parsed;
+      try {
+        parsed = new URL(String(url));
+        if (parsed.hostname === '0.0.0.0' || parsed.hostname === '::' || parsed.hostname === '[::]') {
+          parsed.hostname = '127.0.0.1';
+        }
+      } catch { parsed = null; }
+      if (parsed) {
+        const client = parsed.protocol === 'https:' ? https : http;
+        let done = false;
+        const finish = (res) => { if (done) return; done = true; resolve(res); };
+        const req = client.get(parsed.href, { timeout: timeoutMs, rejectUnauthorized: false }, (res) => {
+          let snippet = '';
+          res.setEncoding('utf8');
+          res.on('data', (c) => { if (snippet.length < 600) snippet += c; });
+          res.on('end', () => finish({ reachable: true, statusCode: res.statusCode, url: parsed.href, snippet: snippet.slice(0, 400) }));
+          res.on('error', () => finish({ reachable: true, statusCode: res.statusCode, url: parsed.href }));
+        });
+        req.on('timeout', () => { try { req.destroy(); } catch { /* noop */ } finish({ reachable: false, error: 'HTTP timeout' }); });
+        req.on('error', async (err) => {
+          // Fallback to 127.0.0.1 if localhost resolved to IPv6 ::1 while server bound IPv4 (or vice versa).
+          if (parsed.hostname === 'localhost' && (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND')) {
+            const p = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80);
+            const tcp = await probeTcpPort(p, '127.0.0.1', Math.min(timeoutMs, 1000));
+            if (tcp.reachable) return finish({ reachable: true, statusCode: null, url: parsed.href, note: 'Port open on 127.0.0.1' });
+          }
+          finish({ reachable: false, error: err.code || err.message || 'Connection refused' });
+        });
+        return;
+      }
+    }
+    if (port) {
+      probeTcpPort(port, '127.0.0.1', timeoutMs).then(resolve);
+      return;
+    }
+    resolve({ reachable: false, error: 'No URL or port detected' });
+  });
 }
 
 function getLanIp() {
@@ -203,13 +267,18 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
       EXPO_NO_TELEMETRY: '1',
       EXPO_NO_DOCTOR: '1',
     };
-    // Avoid CI=1 for dev servers so Expo prints LAN exp:// URLs and stays interactive-friendly.
+    // Avoid CI=1 for dev servers so Expo prints LAN exp:// URLs and CRA/Vite stay alive;
+    // set BROWSER=none so react-scripts/CRA doesn't hang or error trying to open an external browser.
     if (!isServer) env.CI = '1';
-    else delete env.CI;
+    else {
+      delete env.CI;
+      if (!env.BROWSER) env.BROWSER = 'none';
+    }
     return spawn(spec.cmd, spawnArgs, {
       cwd: runCwd, windowsHide: true,
       windowsVerbatimArguments: isWin,
       detached: !isWin,
+      stdio: ['pipe', 'pipe', 'pipe'],
       env,
     });
   }
@@ -226,7 +295,9 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
       networkUrl: info.expUrl ? info.networkUrl : null,
       port: info.port,
       ready: !!info.ready,
-      running: !server.exited,
+      verified: !!server.verified,
+      httpStatus: server.httpStatus || null,
+      running: !server.exited && server.proc && server.proc.exitCode === null,
       qrSvg: qrTarget ? qrSvg(qrTarget) : null,
     };
   }
@@ -292,27 +363,40 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
   }
 
   async function startServer(command, { onOutput, onProgress, readyTimeoutMs = 35000, source = 'ai', cwd: overrideCwd, signal } = {}) {
-    // One dev server at a time: stop any previous before starting.
-    const stopped = [];
-    for (const s of [...servers.values()]) { await stopServer(s.id); stopped.push(s.command); }
     if (overrideCwd && !setCwd(overrideCwd)) {
-      return { ok: false, output: `Invalid working directory: ${overrideCwd}`, cwd: currentCwd() };
+      return { ok: false, ready: false, verified: false, output: `Invalid working directory: ${overrideCwd}`, cwd: currentCwd() };
     }
     const applied = applyCd(command);
     const runCwd = currentCwd();
-    if (applied.cdError) return { ok: false, output: applied.cdError, cwd: runCwd };
+    if (applied.cdError) return { ok: false, ready: false, verified: false, output: applied.cdError, cwd: runCwd };
     const cmd = applied.command || command;
+    // Allow multiple servers (e.g. backend + frontend simultaneously); only stop an existing server
+    // if restarting the exact same command in the same folder.
+    const stopped = [];
+    const normCmd = String(command).trim();
+    const normCwd = path.resolve(runCwd);
+    for (const s of [...servers.values()]) {
+      if (String(s.command).trim() === normCmd && path.resolve(s.cwd) === normCwd) {
+        await stopServer(s.id);
+        stopped.push(s.command);
+      }
+    }
     const id = 'srv' + (++seq);
     emitEvent({ type: 'start', command, cwd: runCwd, source, isServer: true, serverId: id, running: true });
     const proc = spawnCommand(cmd, runCwd, { isServer: true });
-    const server = { id, command, cwd: runCwd, proc, output: '', info: {}, startedAt: Date.now(), exited: false, exitCode: null };
+    const server = {
+      id, command, cwd: runCwd, proc, output: '', info: {}, startedAt: Date.now(),
+      exited: false, exitCode: null, verified: false, httpStatus: null, verifyError: null,
+    };
     servers.set(id, server);
     return new Promise((resolve) => {
       let settled = false;
+      let verifying = false;
       let lastSig = '';
+      let onAbort = null;
       const notifyServerState = (info) => {
         const payload = serverPayload(server, info);
-        const sig = `${payload.ready}|${payload.url || ''}|${payload.expUrl || ''}|${payload.networkUrl || ''}|${payload.running}`;
+        const sig = `${payload.ready}|${payload.verified}|${payload.httpStatus || ''}|${payload.url || ''}|${payload.expUrl || ''}|${payload.running}`;
         if (sig === lastSig) return;
         lastSig = sig;
         server.info = info;
@@ -321,26 +405,100 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
           try { onProgress(payload); } catch { /* ignore */ }
         }
       };
-      const settle = (extra) => {
+      const settle = (extra = {}) => {
         if (settled) return; settled = true; clearTimeout(timer);
         if (server._grace) { clearTimeout(server._grace); server._grace = null; }
+        // CRITICAL: Detach chat abort listener once settled so the running background server
+        // is NEVER killed when the chat turn ends or a later message interrupts the AI!
+        if (signal && onAbort) {
+          try { signal.removeEventListener('abort', onAbort); } catch { /* noop */ }
+        }
         const info = parseServerInfo(server.output, command);
         server.info = info;
+        const alive = !server.exited && proc.exitCode === null;
+        const ok = extra.ok !== undefined ? extra.ok : (alive && (!!info.ready || !!server.verified));
         const payload = serverPayload(server, info);
-        if (!server.exited && (payload.url || payload.expUrl || payload.networkUrl)) notifyServerState(info);
+        if (alive && (payload.url || payload.expUrl || payload.verified)) notifyServerState(info);
         resolve({
-          ok: !server.exited, id, command, cwd: runCwd, stoppedPrevious: stopped,
+          ok,
+          ready: extra.ready !== undefined ? extra.ready : (alive && (!!info.ready || !!server.verified)),
+          verified: !!server.verified,
+          httpStatus: server.httpStatus || null,
+          verifyError: server.verifyError || null,
+          alive,
+          id, command, cwd: runCwd, stoppedPrevious: stopped,
           url: payload.url, expUrl: payload.expUrl, networkUrl: payload.networkUrl, port: payload.port,
           qrSvg: payload.qrSvg,
+          exitCode: server.exitCode,
           output: server.output.slice(-12000), ...extra,
         });
       };
+      // Real post-start stability + live HTTP/TCP verification so Vertex NEVER claims a dead/crashed server is running.
+      const verifyAndSettle = async () => {
+        if (settled || verifying) return;
+        verifying = true;
+        try {
+          const startVerify = Date.now();
+          let probe = { reachable: false, error: null };
+          const maxAttempts = 5;
+          for (let attempt = 0; attempt < maxAttempts; attempt++) {
+            if (settled || server.exited || proc.exitCode !== null) break;
+            const info = parseServerInfo(server.output, command);
+            if (info.url || info.port) {
+              probe = await probeServerLive(info.url, info.port, 1200);
+              if (probe.reachable) {
+                server.verified = true;
+                server.httpStatus = probe.statusCode || null;
+                server.verifyError = null;
+                break;
+              }
+              server.verifyError = probe.error || 'Port not listening yet';
+            }
+            if (attempt < maxAttempts - 1) await new Promise((r) => setTimeout(r, 200));
+          }
+          // Brief stability hold (at least 350ms total) to catch immediate post-banner crashes (stdin EOF, syntax errors, etc.).
+          const elapsed = Date.now() - startVerify;
+          if (!settled && !server.exited && proc.exitCode === null && elapsed < 350) {
+            await new Promise((r) => setTimeout(r, 350 - elapsed));
+          }
+          if (settled) return;
+          if (server.exited || proc.exitCode !== null) {
+            settle({ ok: false, ready: false, exited: true, exitCode: server.exitCode });
+            return;
+          }
+          settle({ ok: true, ready: true });
+        } finally {
+          verifying = false;
+        }
+      };
       if (signal) {
-        const onAbort = () => { killTree(proc); server.exited = true; servers.delete(id); settle({ ok: false, ready: false, note: 'Stopped by user.' }); };
+        onAbort = () => { killTree(proc); server.exited = true; servers.delete(id); settle({ ok: false, ready: false, note: 'Stopped by user.' }); };
         if (signal.aborted) { onAbort(); return; }
         signal.addEventListener('abort', onAbort, { once: true });
       }
-      const timer = setTimeout(() => settle({ ready: parseServerInfo(server.output, command).ready, note: 'Server is still starting in background (check Terminal panel).' }), readyTimeoutMs);
+      const timer = setTimeout(async () => {
+        if (settled) return;
+        const info = parseServerInfo(server.output, command);
+        const alive = !server.exited && proc.exitCode === null;
+        if (alive && (info.url || info.port)) {
+          const probe = await probeServerLive(info.url, info.port, 1500);
+          if (probe.reachable) {
+            server.verified = true;
+            server.httpStatus = probe.statusCode || null;
+            settle({ ok: true, ready: true });
+            return;
+          }
+          server.verifyError = probe.error || 'Port did not respond before timeout';
+        }
+        const actuallyReady = alive && (!!info.ready || !!server.verified);
+        settle({
+          ok: actuallyReady,
+          ready: actuallyReady,
+          note: actuallyReady
+            ? 'Server process is running in background (check Terminal panel).'
+            : 'Server did NOT become ready or open a listening port before timeout. Check the error output below.',
+        });
+      }, readyTimeoutMs);
       const emit = (d) => {
         const text = stripAnsi(String(d));
         server.output = (server.output + text).slice(-60000);
@@ -349,24 +507,25 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
         emitEvent({ type: 'chunk', chunk: text, source, command, serverId: id });
         checkAndEmitInsights(server.output, source, command);
         const info = parseServerInfo(server.output, command);
-        if (info.url || info.expUrl || info.networkUrl) notifyServerState(info);
-        // Expo: wait briefly for exp:// URL after Waiting line, or settle immediately when expUrl is present.
-        if (info.ready && info.expUrl) settle({ ready: true });
+        if (info.url || info.expUrl) notifyServerState(info);
+        // Expo: wait briefly for exp:// URL after Waiting line, or verify+settle once expUrl is present.
+        if (info.ready && info.expUrl) verifyAndSettle();
         else if (info.ready && /Waiting on/i.test(server.output)) {
-          if (!server._grace) server._grace = setTimeout(() => settle({ ready: true }), 1800);
+          if (!server._grace) server._grace = setTimeout(() => verifyAndSettle(), 1500);
         } else if (info.ready && !/expo|metro/i.test(command)) {
-          if (info.url) settle({ ready: true });
-          else if (!server._grace) server._grace = setTimeout(() => settle({ ready: true }), 600);
+          if (info.url) verifyAndSettle();
+          else if (!server._grace) server._grace = setTimeout(() => verifyAndSettle(), 600);
         }
       };
       proc.stdout.on('data', emit);
       proc.stderr.on('data', emit);
-      proc.on('error', (err) => { server.output += String(err.message || err); server.exited = true; settle({ ready: false }); });
+      proc.on('error', (err) => { server.output += String(err.message || err); server.exited = true; settle({ ok: false, ready: false }); });
       proc.on('close', (code) => {
         server.exited = true; server.exitCode = code;
         servers.delete(id);
-        emitEvent({ type: 'serverStopped', serverId: id, command, exitCode: code });
-        settle({ ready: false, exited: true, exitCode: code });
+        const tail = server.output.trim().split(/\r?\n/).slice(-6).join('\n');
+        emitEvent({ type: 'serverStopped', serverId: id, command, exitCode: code, tail });
+        settle({ ok: false, ready: false, exited: true, exitCode: code });
       });
     });
   }
@@ -392,6 +551,30 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
       const info = parseServerInfo(s.output, s.command);
       return serverPayload(s, info);
     });
+  }
+
+  async function verifyServers() {
+    const out = [];
+    for (const s of [...servers.values()]) {
+      const info = parseServerInfo(s.output, s.command);
+      const alive = !s.exited && s.proc && s.proc.exitCode === null;
+      let probe = { reachable: false, error: 'Process exited' };
+      if (alive && (info.url || info.port)) {
+        probe = await probeServerLive(info.url, info.port, 1800);
+        s.verified = !!probe.reachable;
+        s.httpStatus = probe.statusCode || null;
+        s.verifyError = probe.error || null;
+      }
+      out.push({
+        ...serverPayload(s, info),
+        alive,
+        reachable: !!probe.reachable,
+        httpStatus: probe.statusCode || null,
+        verifyError: probe.error || null,
+        recentOutput: s.output.trim().split(/\r?\n/).slice(-18).join('\n'),
+      });
+    }
+    return out;
   }
 
   function stopActive() {
@@ -427,7 +610,7 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
 
   return {
     run, startServer, stopServer, stopActive, stopAll, sendInput,
-    listServers, currentCwd, setCwd, getLog, getActiveCommand, clearLog,
+    listServers, verifyServers, currentCwd, setCwd, getLog, getActiveCommand, clearLog,
   };
 }
 
@@ -444,4 +627,7 @@ function createQueue() {
   };
 }
 
-module.exports = { shellSpec, stripAnsi, isServerCommand, parseServerInfo, parseTerminalInsights, qrSvg, createTerminal, createQueue, killTree };
+module.exports = {
+  shellSpec, stripAnsi, isServerCommand, parseServerInfo, parseTerminalInsights,
+  probeServerLive, qrSvg, createTerminal, createQueue, killTree,
+};

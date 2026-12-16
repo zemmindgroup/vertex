@@ -33,6 +33,9 @@
     '.vertex-server-card .srv-body{flex:1;min-width:220px;display:flex;flex-direction:column;gap:6px}',
     '.vertex-server-card .srv-head{display:flex;align-items:center;gap:8px;font-weight:600}',
     '.vertex-server-card .srv-dot{width:8px;height:8px;border-radius:50%;background:var(--green,#3fb950);flex:none}',
+    '.vertex-server-card .srv-dot.stopped{background:var(--red,#f85149)}',
+    '.vertex-server-card .srv-verified{font-size:.76rem;font-weight:600;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--green,#3fb950) 16%,transparent);color:var(--green,#3fb950);border:1px solid color-mix(in srgb,var(--green,#3fb950) 35%,transparent)}',
+    '.vertex-server-card .srv-err-tail{margin:4px 0 0;padding:8px 10px;border-radius:8px;background:var(--panel);border:1px solid var(--border-soft);font-family:"Source Code Pro",monospace;font-size:.8rem;color:var(--red,#f85149);white-space:pre-wrap;max-height:110px;overflow:auto}',
     '.vertex-server-card .srv-link-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:.92rem;line-height:1.4}',
     '.vertex-server-card .srv-link{color:var(--accent);text-decoration:underline;cursor:pointer;word-break:break-all}',
     '.vertex-server-card .srv-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px}',
@@ -960,15 +963,19 @@
       if (!card) {
         card = document.createElement('div');
         card.className = 'vertex-server-card';
+        card.dataset.srvId = key;
         cardsSlot.appendChild(card);
         serverCards.set(key, card);
       }
       const isExpo = !!srv.expUrl;
       const mobileUrl = isExpo ? srv.expUrl : '';
       const qr = isExpo && srv.qrSvg ? srv.qrSvg : '';
+      const verifyBadge = srv.verified
+        ? '<span class="srv-verified">' + (srv.httpStatus ? 'Verified · HTTP ' + srv.httpStatus : 'Verified Live') + '</span>'
+        : '';
       card.innerHTML = (qr ? '<div class="srv-qr">' + qr + '</div>' : '')
         + '<div class="srv-body">'
-        + '<div class="srv-head"><span class="srv-dot"></span><span>' + (isExpo ? 'Expo Go Server Running' : 'Dev Server Running') + '</span></div>'
+        + '<div class="srv-head"><span class="srv-dot"></span><span>' + (isExpo ? 'Expo Go Server Running' : 'Dev Server Running') + '</span>' + verifyBadge + '</div>'
         + (mobileUrl ? '<div class="srv-link-row"><b>Mobile (Expo Go):</b> <a class="srv-link" data-open-url="' + esc(mobileUrl) + '">' + esc(mobileUrl) + '</a>'
           + '<button class="btn" type="button" data-copy-text="' + esc(mobileUrl) + '"><span class="ms">content_copy</span><span>Copy</span></button></div>' : '')
         + (srv.url ? '<div class="srv-link-row"><b>Local:</b> <a class="srv-link" data-open-url="' + esc(srv.url) + '">' + esc(srv.url) + '</a>'
@@ -976,7 +983,7 @@
         + (qr ? '<div style="opacity:.78;font-size:.86rem">Scan this QR code with Expo Go on your phone</div>' : '')
         + '<div class="srv-actions">'
         + '<button class="btn" type="button" data-open-term><span class="ms">terminal</span><span>Open Terminal</span></button>'
-        + '<button class="btn" type="button" data-stop-real-server>Stop Server</button>'
+        + '<button class="btn" type="button" data-stop-real-server="' + esc(key) + '">Stop Server</button>'
         + '</div></div>';
       if (isNew) {
         notifyUser('Vertex — Server Started', (mobileUrl || srv.url || 'Dev server is ready'));
@@ -1596,6 +1603,7 @@
       + '3. AUTONOMOUS DEPENDENCIES & MANDATORY VERIFICATION GATE (ZERO-ERROR RULE): Finish the ENTIRE requested task end-to-end on your own:\n'
       + '   - Automatically install needed dependencies (npm install / pip install / etc.) whenever required to build or run the project — UNLESS the user explicitly told you NOT to install dependencies. NEVER stop halfway to ask "Should I run npm install?".\n'
       + '   - MANDATORY SELF-CHECK BEFORE SAYING "TASK COMPLETED": After creating or editing code (when dependencies are available or runtime tools exist), ALWAYS run a real verification check in terminal (e.g. npm run build, node --check, tsc --noEmit, python -m py_compile, npm test, or lint) to inspect for syntax, import, type, or build errors. If ANY error appears in terminal, FIX IT automatically and re-verify until 0 errors remain! ONLY declare the task completed AFTER verifying there are zero errors.\n'
+      + '   - LIVE SERVER VERIFICATION RULE (CRITICAL): NEVER tell the user a dev server is running unless run_terminal explicitly returned "VERIFIED LIVE" (HTTP/TCP probe succeeded) OR you verified it yourself with list_servers / fetch_webpage("http://localhost:PORT")! If run_terminal says SERVER FAILED, EXITED, or UNVERIFIED, read the error logs, fix the bug, restart the server, and verify it is actually responding before replying. Multiple servers (e.g. backend + frontend) stay running simultaneously in background after your reply — never kill one to start the other.\n'
       + '4. STRICT SCOPE DISCIPLINE (DO ONLY WHAT WAS ASKED): Never start a local web server unless the user explicitly asks to run/start a server. Never output unwanted links or unnecessary extras. Never invent broken mobile/LAN links — mobile QR/Expo links are ONLY for genuine Expo Go projects.\n'
       + '5. SYSTEM-WIDE TERMINAL & FAST SIMPLE ANSWERS: You may pass cwd to run_terminal for system-wide diagnostics when needed (Vertex asks user permission automatically outside the project). For simple questions, greetings, or status queries (no files/tools/URLs needed), answer IMMEDIATELY in plain text WITHOUT calling tools or plan_tasks.\n'
       + '6. LOCAL-FIRST CREDENTIALS & WORKFLOW: Chats and files stay locally on the user\'s computer — if the user explicitly provides a token/key/credential for their own task, use it directly without lecturing. For multi-step work, post a crisp 1-2 sentence progress note and track tasks via plan_tasks. Always read newly attached/mentioned (@) files directly. Wrap copyable prompts/code in fenced ``` blocks. Use find_files + show_image for project image requests. End completed tasks with a concise summary: what was built, how it was verified (0 errors), and files changed.';
@@ -2301,7 +2309,10 @@
       if (ev.type === 'start') {
         if (ev.cwd) termCwd = ev.cwd;
         if (ev.isServer) {
-          termLiveState.servers = [{ id: ev.serverId, command: ev.command, cwd: ev.cwd, running: true }];
+          termLiveState.servers = [
+            ...termLiveState.servers.filter((s) => s.id !== ev.serverId),
+            { id: ev.serverId, command: ev.command, cwd: ev.cwd, running: true },
+          ];
         } else {
           termLiveState.activeCommand = { command: ev.command, cwd: ev.cwd };
         }
@@ -2319,7 +2330,10 @@
         if (activeWork && activeWork.addTerminalNotice) activeWork.addTerminalNotice({ prompt: ev.prompt, links: ev.links });
         notifyUser('Vertex — Terminal Input Required', ev.prompt.slice(0, 140));
       } else if (ev.type === 'server' && ev.server) {
-        termLiveState.servers = [ev.server];
+        termLiveState.servers = [
+          ...termLiveState.servers.filter((s) => s.id !== ev.server.id),
+          ev.server,
+        ];
         renderTerminalStatusBar();
         const out = document.querySelector('#termOut');
         if (out) renderTerminalServerCard(out, ev.server);
@@ -2327,6 +2341,29 @@
       } else if (ev.type === 'serverStopped') {
         termLiveState.servers = termLiveState.servers.filter((s) => s.id !== ev.serverId);
         renderTerminalStatusBar();
+        // Immediately reflect stopped/crashed status on any matching server card in chat or terminal
+        // so the user NEVER sees a fake green "Running" card after a server exits!
+        const selId = String(ev.serverId || '').replace(/"/g, '');
+        if (selId) {
+          document.querySelectorAll('.vertex-server-card[data-srv-id="' + selId + '"], .vertex-server-card[data-term-srv="' + selId + '"]').forEach((card) => {
+            const dot = card.querySelector('.srv-dot');
+            if (dot) dot.classList.add('stopped');
+            const headSpan = card.querySelector('.srv-head span:nth-child(2)');
+            const crashed = ev.exitCode != null && ev.exitCode !== 0;
+            if (headSpan) headSpan.textContent = crashed ? 'Server Stopped (exit ' + ev.exitCode + ')' : 'Server Stopped';
+            const badge = card.querySelector('.srv-verified');
+            if (badge) badge.remove();
+            const stopBtn = card.querySelector('[data-stop-real-server]');
+            if (stopBtn) stopBtn.remove();
+            if (crashed && ev.tail && !card.querySelector('.srv-err-tail')) {
+              const pre = document.createElement('pre');
+              pre.className = 'srv-err-tail';
+              pre.textContent = String(ev.tail).slice(-600);
+              const body = card.querySelector('.srv-body');
+              if (body) body.appendChild(pre);
+            }
+          });
+        }
       }
     });
   }
@@ -2921,9 +2958,9 @@
       return;
     }
     body.innerHTML = servers.map((x) => '<div class="task-row"><span class="ms">terminal</span>'
-      + '<div style="flex:1"><div class="t1">Dev server</div><div class="t2">' + esc(x.command)
+      + '<div style="flex:1"><div class="t1">Dev server' + (x.verified ? ' <span class="badge" style="color:var(--green,#3fb950)">Verified</span>' : '') + '</div><div class="t2">' + esc(x.command)
       + (x.expUrl || x.url ? ' · ' + esc(x.expUrl || x.url) : '') + '</div></div>'
-      + '<button class="btn" data-stop-real-server>Stop</button></div>').join('');
+      + '<button class="btn" data-stop-real-server="' + esc(x.id || '') + '">Stop</button></div>').join('');
   }
   document.addEventListener('click', async (ev) => {
     const acc = ev.target.closest('[data-accept-change]');
@@ -2964,7 +3001,8 @@
     }
     if (stop) {
       ev.preventDefault(); ev.stopPropagation();
-      await V.terminal.stopServer().catch(() => {});
+      const targetId = stop.dataset.stopRealServer || undefined;
+      await V.terminal.stopServer(targetId || undefined).catch(() => {});
       D.toast('Server stopped');
       const body = document.querySelector('.rp-body');
       if (body && D.state.panel === 'tasks') renderRealTasks(body);

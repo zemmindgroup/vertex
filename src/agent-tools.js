@@ -61,7 +61,7 @@ const BUILTIN_TOOLS = [
   },
   {
     name: 'list_servers', serverId: 'vertex', toolName: 'list_servers', builtin: true, needsApproval: false,
-    description: 'List dev servers currently running via Vertex, with URLs.',
+    description: 'Live-verify all dev servers currently running via Vertex. Checks whether each process is still alive, performs a real HTTP/TCP reachability probe on its URL/port, and returns recent terminal output so you can confirm zero runtime errors before telling the user a server is working.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -390,6 +390,10 @@ async function fetchWebpage(rawUrl, extractLinks = true, fetchImpl = fetch) {
       signal: AbortSignal.timeout(25000),
     });
   } catch (e) {
+    const isLocal = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/i.test(parsed.hostname);
+    if (isLocal) {
+      throw new Error(`Local server at ${parsed.href} is NOT running or refused connection (${e && e.code ? e.code : 'connection refused'}). Check terminal logs and start/fix the server.`);
+    }
     throw new Error('No internet connection or website unreachable (' + parsed.hostname + '). Check your internet and URL.');
   }
   if (!res.ok) {
@@ -482,16 +486,32 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
         onProgress: (srv) => { if (onServer) onServer({ ok: true, ...srv }); },
       });
       if (onServer) onServer(res);
-      if (!res.ok) {
-        return { text: `Server failed to start (exit ${res.exitCode}).\n${res.output || ''}`, isError: true, server: res };
+      if (!res.ok || res.exited) {
+        const tail = (res.output || '').trim().slice(-6000) || '(no output)';
+        return {
+          text: `SERVER FAILED / EXITED (exit code ${res.exitCode ?? 'unknown'}) in ${res.cwd}.\n${res.note ? res.note + '\n' : ''}DO NOT tell the user the server is running — diagnose and fix the error below, then restart and verify:\n\n${tail}`,
+          isError: true,
+          server: res,
+        };
       }
-      const lines = [`Dev server running in background (id ${res.id}) in ${res.cwd}.`];
-      if (res.stoppedPrevious && res.stoppedPrevious.length) lines.push('Stopped previous server: ' + res.stoppedPrevious.join(', '));
+      const lines = [];
+      if (res.verified) {
+        const statusTag = res.httpStatus ? `HTTP ${res.httpStatus}` : 'TCP port open';
+        lines.push(`VERIFIED LIVE: Dev server is running and responding (${statusTag}) in background (id ${res.id}) in ${res.cwd}.`);
+      } else {
+        lines.push(`UNVERIFIED: Dev server process started (id ${res.id}) in ${res.cwd}, but live HTTP/TCP port verification did NOT confirm a response yet (${res.verifyError || 'port not responding'}).`);
+      }
+      if (res.stoppedPrevious && res.stoppedPrevious.length) lines.push('Restarted previous instance: ' + res.stoppedPrevious.join(', '));
       if (res.url) lines.push('Local URL: ' + res.url);
       if (res.expUrl) lines.push('Expo Go Mobile URL (QR code shown live in chat): ' + res.expUrl);
-      if (res.networkUrl) lines.push('Network URL: ' + res.networkUrl);
       if (res.note) lines.push(res.note);
-      lines.push('Tell the user the server is running with its URL' + (res.expUrl ? ' and that the live QR code is shown above for Expo Go' : '') + '. Do not start it again.');
+      const tail = (res.output || '').trim().split(/\r?\n/).slice(-12).join('\n');
+      if (tail) lines.push('\nRecent terminal output:\n' + tail);
+      if (res.verified) {
+        lines.push('\nServer is verified alive and stays running in background after your reply. Share the verified URL with the user. Do NOT restart it.');
+      } else {
+        lines.push('\nIMPORTANT: Do NOT claim the server is working yet — call list_servers or fetch_webpage on the URL to verify it is actually responding, or fix any error shown in the terminal output.');
+      }
       return { text: lines.join('\n'), server: res };
     }
     if (terminal) {
@@ -546,8 +566,18 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
             : { text: 'No running terminal process is accepting input right now.', isError: true };
         }
         case 'list_servers': {
-          const list = terminal ? terminal.listServers() : [];
-          return { text: list.length ? list.map((x) => `${x.command} — ${x.expUrl || x.url || 'starting'} (cwd ${x.cwd})`).join('\n') : 'No dev server is running.' };
+          if (!terminal) return { text: 'No dev server is running.' };
+          const list = terminal.verifyServers ? await terminal.verifyServers() : terminal.listServers();
+          if (!list.length) return { text: 'No dev server is currently running.' };
+          return {
+            text: list.map((x) => {
+              const state = x.alive === false ? 'EXITED/STOPPED'
+                : x.reachable ? `VERIFIED LIVE (${x.httpStatus ? 'HTTP ' + x.httpStatus : 'TCP OK'})`
+                : `ALIVE BUT UNREACHABLE (${x.verifyError || 'port not responding'})`;
+              return `[${x.id}] ${x.command} — ${state} — ${x.expUrl || x.url || 'no URL'} (cwd ${x.cwd})`
+                + (x.recentOutput ? '\n  Recent logs:\n  ' + x.recentOutput.split('\n').slice(-6).join('\n  ') : '');
+            }).join('\n\n'),
+          };
         }
         case 'connect_mcp': {
           return { text: 'Connect card shown for MCP: ' + String(args.id || ''), connectMcp: String(args.id || '').toLowerCase() };
