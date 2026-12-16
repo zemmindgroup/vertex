@@ -168,3 +168,12 @@ test('fetch_webpage extracts HTML details without needing a project, and read_fi
   assert.equal(slice.meta.endLine, 3);
   assert.equal(slice.meta.verb, 'Analyzed');
 });
+
+test('system-wide run_terminal outside project folder always requires permission even in Turbo mode', () => {
+  const runTool = BUILTIN_TOOLS.find((t) => t.name === 'run_terminal');
+  const projRoot = path.join(os.tmpdir(), 'my-proj');
+  assert.equal(resolveToolPermission(runTool, { preset: 'Turbo' }, { command: 'npm install', cwd: 'frontend' }, projRoot), 'allow');
+  assert.equal(resolveToolPermission(runTool, { preset: 'Turbo' }, { command: 'dir', cwd: os.homedir() }, projRoot), 'ask');
+  assert.equal(resolveToolPermission(runTool, { preset: 'Turbo' }, { command: 'cd .. && dir' }, projRoot), 'ask');
+  assert.equal(resolveToolPermission(runTool, { preset: 'Turbo' }, { command: 'node -v' }, null), 'ask');
+});

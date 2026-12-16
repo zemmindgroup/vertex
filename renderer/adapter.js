@@ -449,7 +449,7 @@
         return;
       }
       if (save) {
-        if (!p.local && !navigator.onLine) { D.toast('No internet connection — apna internet check karein.'); return; }
+        if (!p.local && !navigator.onLine) { D.toast('No internet connection — check your internet and try again.'); return; }
         if (!p.local && !key) { D.toast('Paste a valid ' + p.name + ' API key first.'); return; }
         btn.disabled = true; btn.textContent = 'Testing…';
         const res = await V.providers.test(id, key || undefined);
@@ -466,7 +466,7 @@
         return;
       }
       if (test) {
-        if (!p.local && !navigator.onLine) { D.toast('No internet connection — apna internet check karein.'); return; }
+        if (!p.local && !navigator.onLine) { D.toast('No internet connection — check your internet and try again.'); return; }
         btn.disabled = true; btn.textContent = 'Testing…';
         const res = await V.providers.test(id, key || undefined);
         btn.disabled = false; btn.textContent = 'Test';
@@ -474,7 +474,7 @@
         return;
       }
       if (fetchBtn) {
-        if (!p.local && !navigator.onLine) { D.toast('No internet connection — apna internet check karein.'); return; }
+        if (!p.local && !navigator.onLine) { D.toast('No internet connection — check your internet and try again.'); return; }
         btn.disabled = true; btn.textContent = 'Fetching…';
         p.models = await V.providers.fetchModels(id);
         p.connected = true;
@@ -963,7 +963,7 @@
         + '<button class="btn" type="button" data-stop-real-server>Stop Server</button>'
         + '</div></div>';
       if (isNew) {
-        notifyUser('Vertex — Server chal gaya', (mobileUrl || srv.url || 'Dev server ready'));
+        notifyUser('Vertex — Server Started', (mobileUrl || srv.url || 'Dev server is ready'));
       }
       const sc = $('#centerScroll'); if (sc) sc.scrollTop = sc.scrollHeight;
     }
@@ -982,15 +982,26 @@
     function addChange(change) {
       if (!change) return;
       changes.push(change);
+      // Do NOT show the review bar inline while work is still running;
+      // if the user already has the right-sidebar Review panel open, refresh it live.
+      const rp = document.querySelector('#rpanel');
+      if (rp && !rp.hidden && D.state.panel === 'review') {
+        const body = rp.querySelector('.rp-body');
+        if (body) renderRealReview(body);
+      }
+    }
+    function renderPostWorkChangesBar() {
+      if (!changes.length) { changesBar.innerHTML = ''; return; }
       const added = changes.reduce((a, c) => a + (c.added || 0), 0);
       const removed = changes.reduce((a, c) => a + (c.removed || 0), 0);
       changesBar.innerHTML = '<div class="changed"><span>' + changes.length + ' file' + (changes.length > 1 ? 's' : '')
         + ' changed</span><span class="plus">+' + added + '</span><span class="minus">-' + removed + '</span>'
-        + '<span class="sp"></span><button class="btn" type="button"><span class="ms">rate_review</span>Review</button></div>'
-        + '<pre class="md-code" hidden>' + esc(changes.map((c) => c.diff || c.path).join('\n\n')) + '</pre>';
-      const btn = changesBar.querySelector('button');
-      const pre = changesBar.querySelector('pre');
-      btn.addEventListener('click', () => { pre.hidden = !pre.hidden; });
+        + '<span class="sp"></span><button class="btn" type="button" data-open-review-panel><span class="ms">rate_review</span>Review</button></div>';
+      const btn = changesBar.querySelector('[data-open-review-panel]');
+      if (btn) btn.addEventListener('click', () => {
+        reviewIndex = Math.max(0, realChanges.length - changes.length);
+        D.openPanel('review');
+      });
     }
     const work = {
       answer,
@@ -1032,6 +1043,7 @@
           + '<span class="worked-dur">' + fmtDuration(secs) + '</span>'
           + '<span class="ms">chevron_right</span>';
         detail.hidden = true;
+        renderPostWorkChangesBar();
         if (activeWork === work) activeWork = null;
         return secs;
       },
@@ -1140,6 +1152,9 @@
     V.chat.onStep((step) => {
       if (step.change) {
         realChanges.push({ ...step.change, id: 'chg' + Date.now() + realChanges.length });
+      }
+      if (step.status === 'done' && ['write_file', 'edit_file', 'copy_or_move_file', 'delete_file', 'run_terminal'].includes(step.toolName)) {
+        refreshProjectFilesLive();
       }
       if (!activeWork) return;
       if (step.toolName === 'thinking' && step.phase) {
@@ -1291,15 +1306,20 @@
       + '<button type="button" class="' + (feedback === 'down' ? 'on' : '') + '" aria-label="Bad response" data-tip="Bad response" data-msg-fb="down"><span class="ms">thumb_down</span></button>'
       + '</div></div>';
   }
+  function userMsgBlockHTML(rawText) {
+    const rtl = /[\u0600-\u06FF]/.test(rawText);
+    return '<div class="user-msg-wrap">'
+      + '<div class="user-msg' + (rtl ? ' urdu-text' : '') + '"' + (rtl ? ' dir="rtl" lang="ur"' : '') + '>'
+      + esc(rawText).replace(/\n/g, '<br>') + '</div>'
+      + '<div class="user-msg-actions">'
+      + '<button type="button" aria-label="Copy message" data-tip="Copy" data-copy-msg data-copy-raw="' + esc(rawText) + '"><span class="ms">content_copy</span></button>'
+      + '</div></div>';
+  }
   function renderStoredThread(conv) {
     const th = $('#threadView');
     if (!th) return;
     th.innerHTML = conv.messages.map((m, idx) => {
-      const rtl = /[\u0600-\u06FF]/.test(m.text);
-      if (m.role === 'user') {
-        return '<div class="user-msg' + (rtl ? ' urdu-text' : '') + '"' + (rtl ? ' dir="rtl" lang="ur"' : '') + '>'
-          + esc(m.text).replace(/\n/g, '<br>') + '</div>';
-      }
+      if (m.role === 'user') return userMsgBlockHTML(m.text);
       return agentReplyBlockHTML(m.text, idx, m.feedback || null);
     }).join('');
     chatHistory = conv.messages.map((m) => ({ role: m.role, content: m.text }));
@@ -1543,23 +1563,21 @@
     return null;
   }
   function systemPrompt(lang) {
-    let s = 'You are Vertex, a local-first desktop AI engineering workspace running directly on the user\'s computer. '
-      + 'You have full built-in tools: plan_tasks, fetch_webpage, run_terminal, stop_terminal, stop_server, send_terminal_input, list_servers, find_files, show_image, read_file (with optional startLine/endLine), list_files, search_files, write_file, edit_file, copy_or_move_file, delete_file, connect_mcp, plus any connected MCP tools. '
-      + 'Actually use your tools to fulfill whatever the user asks — inspect files (use startLine/endLine when reading sections of large files) before answering about code, edit/create/copy/move/delete files as requested, and run commands/builds/tests with run_terminal instead of only describing steps. '
+    let s = 'You are Vertex, a fully autonomous local-first desktop AI software engineering agent running directly on the user\'s computer. '
+      + 'You have full built-in tools: plan_tasks, fetch_webpage, run_terminal (with optional cwd anywhere on the computer), stop_terminal, stop_server, send_terminal_input, list_servers, find_files, show_image, read_file (with optional startLine/endLine), list_files, search_files, write_file, edit_file, copy_or_move_file, delete_file, connect_mcp, plus any connected MCP tools. '
+      + 'FULL-STACK EXPERTISE: You are an expert across ALL modern software stacks and architectures — Frontend (React with Vite/CRA, Next.js, Vue/Nuxt, Angular, SvelteKit, Astro, HTML/CSS/JS, Tailwind CSS), Mobile (React Native, Expo / Expo Go, Flutter), Backend (Node.js with Express/Fastify/NestJS, Python with FastAPI/Django/Flask, Go, Rust, PHP/Laravel, Java/Spring Boot, REST, GraphQL, WebSockets), Databases (MongoDB, PostgreSQL, MySQL, SQLite, Prisma, Supabase, Firebase), and DevOps/Docker. '
+      + 'COMPLETE PROJECT SCAFFOLDING RULE: Whenever the user asks you to create/setup/scaffold a project (even if they say "do not install dependencies yet"), NEVER stop after creating only empty folders or only package.json! ALWAYS create ALL real, complete, runnable application files for BOTH frontend and backend (or whatever stack was requested) — e.g. for a React + Node/Express full-stack app, create frontend/package.json, frontend/index.html, frontend/vite.config.js (or CRA public/index.html), frontend/src/main.jsx, frontend/src/App.jsx, frontend/src/App.css, backend/package.json, backend/server.js, backend/routes/api.js, backend/.env.example, root .gitignore, and README.md with real working code! '
+      + 'AUTONOMOUS END-TO-END EXECUTION RULE: Finish the ENTIRE requested task step-by-step on your own until it actually works! NEVER stop halfway to ask "Should I run npm install?" or "Would you like me to fix this error?". If the user asks to start a server, build, test, or run an app and dependencies (node_modules, venv, packages) are missing or an error occurs, AUTOMATICALLY execute the prerequisite steps in sequence (e.g. run npm install in frontend first, fix any missing config/error, then start the dev server with background=true) and verify it is running with a live URL before finishing! '
+      + 'SYSTEM-WIDE TERMINAL TROUBLESHOOTING: You can run terminal commands in the project folder OR anywhere else on the computer by passing cwd to run_terminal when diagnosing system tools, global packages, PATH, ports, or environment issues. Vertex automatically asks the user for permission before running anything outside the project folder. '
+      + 'FAST DIRECT ANSWERS FOR SIMPLE QUESTIONS: If the user asks a simple question, conceptual question, status check, or greeting (no file inspection, code edit, URL fetch, or command needed), answer IMMEDIATELY in plain text WITHOUT calling any tools or plan_tasks! '
       + 'ONLINE WEBSITES & LINKS: Whenever the user shares ANY website URL (http:// or https://) or asks you to inspect, summarize, or extract details from a website, ALWAYS call fetch_webpage(url) to read the live page title, metadata, headings, content, and links before answering — works even with no project open. '
-      + 'LOCAL-FIRST CREDENTIALS & MINIMAL QUESTIONS: Vertex stores all chats and project files locally on the user\'s own computer. If the user explicitly gives you a token, API key, credential, or config value to perform their own requested task (e.g. pushing to their GitHub repo, configuring a local service or integration), NEVER lecture or refuse them about sharing credentials — simply use it directly to complete their request (while avoiding printing raw secrets unnecessarily in unrelated output). If a task genuinely requires a missing credential, URL, or decision from the user, ask concisely for ONLY what is strictly needed — never ask unnecessary or redundant questions. '
-      + 'LIVE PROGRESS UPDATES: Whenever you are doing multi-step or multi-task work, write a short 1-2 sentence update BEFORE calling tools explaining what you just checked/finished and what you are doing next, AND call plan_tasks first with every task in order, updating each task (pending -> in_progress -> done) one by one sequentially. '
-      + 'ATTACHED & MENTIONED FILES: When the user uploads/attaches a file (PDF, image, DOCX, TXT, code, etc.) or mentions a file with @filename, ALWAYS read and answer directly from THAT newly attached/mentioned file — never ignore it or answer from an older file. '
-      + 'COPYABLE PROMPTS & TEXT BOXES: Whenever you write or generate ANY text meant for the user to copy — such as a prompt, email, message, caption, bio, script, template, command, or code — ALWAYS wrap the exact copyable content inside a fenced ```prompt block (for prompts/messages/templates/text) or a language-tagged code fence (for commands/code) so Vertex displays it inside a clean box with a Copy button on top. '
-      + 'IMAGES & ASSETS: When the user asks to find, extract, show, or inspect an image/logo/icon/asset from project files, use find_files(imagesOnly=true or query) and call show_image(path) so the real image renders directly in chat (and copy_or_move_file if they asked to copy/move/extract it to another folder). '
-      + 'TERMINAL, EXPO GO & CONDITIONS: For Expo Go or any dev server (expo start, npm run dev, vite, next dev, etc.), call run_terminal with background=true so the Mobile Expo Go URL, Local URL, and QR code show live in chat and sidebar terminal. '
-      + 'If the user asks to stop ANY running terminal task, build, or server, call stop_terminal immediately. '
-      + 'If terminal output contains any link (login URL, preview URL, tunnel URL, auth URL) or asks/demands something (y/N confirmation, login, password, port in use), ALWAYS share the exact link/demand clearly with the user and act according to their condition (use send_terminal_input if they approve answering an interactive prompt). '
-      + 'Never start a server or run terminal unless the user asked to run/start/test/build something. '
-      + 'Answer simple questions (status, connected MCPs, running servers, greetings) directly WITHOUT tools. '
-      + 'Reading or explaining a file = read_file/show_image only, no terminal. '
-      + 'If the user asks to connect an MCP, call connect_mcp. '
-      + 'Always end a completed task with a clear short summary of everything done (tasks completed, server URL/QR or terminal links if any, files changed/images shown).';
+      + 'LOCAL-FIRST CREDENTIALS & MINIMAL QUESTIONS: Vertex stores all chats and project files locally on the user\'s own computer. If the user explicitly gives you a token, API key, credential, or config value to perform their own requested task (e.g. pushing to their GitHub repo, configuring a local service), NEVER lecture or refuse them — use it directly to complete their request. Only ask the user for missing info when truly impossible to proceed without it — never ask unnecessary questions. '
+      + 'LIVE PROGRESS UPDATES: For multi-step work, write a brief 1-2 sentence progress note before calling tools and use plan_tasks to track tasks sequentially (pending -> in_progress -> done). '
+      + 'ATTACHED & MENTIONED FILES: When the user uploads/attaches a file (PDF, image, DOCX, TXT, code, etc.) or mentions a file with @filename, ALWAYS read and answer directly from THAT newly attached/mentioned file — never confuse it with older files. '
+      + 'COPYABLE PROMPTS & CODE BOXES: Whenever you write any prompt, message, email, template, command, or code meant to be copied, wrap it inside a fenced ```prompt or language-tagged code block so Vertex renders a Copy button on top. '
+      + 'IMAGES & ASSETS: When asked to find/show/extract an image/logo/icon from project files, use find_files(imagesOnly=true or query) and call show_image(path) so it displays directly in chat. '
+      + 'TERMINAL, EXPO GO & CONDITIONS: For Expo Go or any dev server (expo start, npm run dev, npm start, vite, next dev), call run_terminal with background=true so Local URL, Mobile Expo Go URL, and QR code show live in chat and sidebar terminal. If asked to stop any running task/server, call stop_terminal immediately. Never start a server unless asked to run/start something. '
+      + 'Always end a completed task with a crisp summary of everything completed (files created/edited, server URL/QR if any).';
     if (lang === 'ur') s += ' Reply in Urdu script.';
     else if (lang === 'roman') s += ' Reply in Roman Urdu.';
     else if (lang === 'hi') s += ' Reply in Hindi.';
@@ -1624,7 +1642,7 @@
     meta.textContent = 'Exit code ' + res.code + ' · ' + res.cwd;
     msg.appendChild(meta);
     work.addStep('first', 'Ran command: ' + cmd, res.code === 0 ? 'done' : 'error');
-    notifyUser('Vertex — Command complete', cmd + ' (exit ' + res.code + ')');
+    notifyUser('Vertex — Command Completed', cmd + ' (exit ' + res.code + ')');
     work.finish(res.code === 0);
   }
 
@@ -1637,13 +1655,22 @@
   function appendUserAndHolder(text, lang) {
     const th = $('#threadView');
     if (!th) return document.createElement('div');
+    const wrap = document.createElement('div');
+    wrap.className = 'user-msg-wrap';
     const msg = document.createElement('div');
     const rtl = lang === 'ur' || /[\u0600-\u06FF]/.test(text);
     msg.className = 'user-msg' + (rtl ? ' urdu-text' : lang === 'hi' ? ' hindi-text' : '');
     if (rtl) { msg.setAttribute('dir', 'rtl'); msg.setAttribute('lang', 'ur'); }
     else if (lang === 'hi') msg.setAttribute('lang', 'hi');
     msg.textContent = text;
-    th.appendChild(msg);
+    wrap.appendChild(msg);
+    if (text) {
+      const act = document.createElement('div');
+      act.className = 'user-msg-actions';
+      act.innerHTML = '<button type="button" aria-label="Copy message" data-tip="Copy" data-copy-msg data-copy-raw="' + esc(text) + '"><span class="ms">content_copy</span></button>';
+      wrap.appendChild(act);
+    }
+    th.appendChild(wrap);
     const holder = document.createElement('div');
     th.appendChild(holder);
     const sc = $('#centerScroll'); if (sc) sc.scrollTop = sc.scrollHeight;
@@ -1655,40 +1682,33 @@
     pendingQueue.forEach((item, idx) => {
       const bar = document.createElement('div');
       bar.className = 'vertex-pending';
-      if (item.editing) {
-        bar.innerHTML = '<span class="pending-badge">Editing</span>'
-          + '<input class="vp-edit-input" type="text" value="' + esc(item.text) + '" aria-label="Edit pending message">'
-          + '<div class="vp-actions">'
-          + '<button class="btn" type="button" data-vp-cancel>Cancel</button>'
-          + '<button class="btn primary" type="button" data-vp-save>Save</button></div>';
-        const input = bar.querySelector('.vp-edit-input');
-        const saveEdit = () => {
-          const v = input.value.trim();
-          if (v) item.text = v;
-          item.editing = false;
-          renderPendingQueue();
-        };
-        bar.querySelector('[data-vp-save]').addEventListener('click', saveEdit);
-        bar.querySelector('[data-vp-cancel]').addEventListener('click', () => { item.editing = false; renderPendingQueue(); });
-        input.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') { e.preventDefault(); saveEdit(); }
-          else if (e.key === 'Escape') { e.preventDefault(); item.editing = false; renderPendingQueue(); }
-        });
-        mountAboveComposer(bar);
-        input.focus();
-        input.setSelectionRange(input.value.length, input.value.length);
-        return;
-      }
       bar.innerHTML = '<span class="pending-badge">Pending</span>'
         + '<span class="vp-text" title="' + esc(item.text) + '">' + esc(item.text) + '</span>'
         + '<div class="vp-actions">'
-        + '<button class="btn" type="button" data-vp-edit aria-label="Edit" data-tip="Edit"><span class="ms">edit</span> Edit</button>'
+        + '<button class="btn" type="button" data-vp-edit aria-label="Edit" data-tip="Edit in input box"><span class="ms">edit</span> Edit</button>'
         + '<button class="btn" type="button" data-vp-delete aria-label="Delete" data-tip="Delete"><span class="ms">delete</span> Delete</button>'
         + '<button class="btn primary" type="button" data-vp-now aria-label="Send now" data-tip="Stop current & send now">Send <span class="ms">arrow_upward</span></button>'
         + '</div>';
       bar.querySelector('[data-vp-edit]').addEventListener('click', () => {
-        item.editing = true;
+        // Put the pending message right back into the main composer input box for easy editing!
+        const [removed] = pendingQueue.splice(idx, 1);
         renderPendingQueue();
+        const input = $('#composerInput');
+        if (removed && input) {
+          const cur = (input.innerText || '').trim();
+          const nextVal = cur ? cur + ' ' + removed.text : removed.text;
+          D.setComposerText(nextVal);
+          input.focus();
+          try {
+            const range = document.createRange();
+            range.selectNodeContents(input);
+            range.collapse(false);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+          } catch { /* ignore selection error */ }
+          syncSendStopButton();
+        }
       });
       bar.querySelector('[data-vp-delete]').addEventListener('click', () => {
         pendingQueue.splice(idx, 1);
@@ -1722,9 +1742,10 @@
     if (chatBusy) {
       // Keep queued messages ONLY in the Pending card above the composer
       // until they are actually sent (so Edit / Delete stay clean).
-      const prevBubble = holder && holder.previousElementSibling && holder.previousElementSibling.classList.contains('user-msg')
-        ? holder.previousElementSibling : null;
-      if (prevBubble) prevBubble.remove();
+      const prevEl = holder && holder.previousElementSibling;
+      if (prevEl && (prevEl.classList.contains('user-msg') || prevEl.classList.contains('user-msg-wrap'))) {
+        prevEl.remove();
+      }
       if (holder) holder.remove();
       if (D.state.queue === 'Send Immediately') {
         if (currentTaskContext) {
@@ -1732,19 +1753,19 @@
             ? currentTaskContext.work.getStepSummary() : '';
           interruptedTaskSummary = { userText: currentTaskContext.text, stepsDone };
         }
-        pendingQueue.unshift({ text, lang, attachments: attachmentsList, sendNow: true, editing: false });
+        pendingQueue.unshift({ text, lang, attachments: attachmentsList, sendNow: true });
         renderPendingQueue();
         dismissOpenApprovals();
         if (activeRequestId && V.chat.cancel) await V.chat.cancel(activeRequestId).catch(() => {});
         return;
       }
-      pendingQueue.push({ text, lang, attachments: attachmentsList, sendNow: false, editing: false });
+      pendingQueue.push({ text, lang, attachments: attachmentsList, sendNow: false });
       renderPendingQueue();
       return;
     }
     chatBusy = true;
     try {
-      await runRealChat(text, holder, lang, null, attachmentsList);
+      try { await runRealChat(text, holder, lang, null, attachmentsList); } catch { /* continue queue */ }
       while (pendingQueue.length) {
         const next = pendingQueue.shift();
         renderPendingQueue();
@@ -1757,7 +1778,7 @@
             + (prev ? ' Previous interrupted request was: "' + prev.userText + '". Progress before stopping: ' + (prev.stepsDone || 'just started') + '.' : '')
             + ' You MUST use plan_tasks and complete BOTH any unfinished part of the previous interrupted task AND this new request cleanly, one by one, unless the user explicitly told you to cancel the old one.';
         }
-        await runRealChat(next.text, nextHolder, next.lang, note, next.attachments || []);
+        try { await runRealChat(next.text, nextHolder, next.lang, note, next.attachments || []); } catch { /* continue queue */ }
       }
     } finally {
       chatBusy = false;
@@ -1937,7 +1958,7 @@
       return;
     }
     if (!navigator.onLine && sel.provider.id !== 'ollama') {
-      holder.innerHTML = '<div class="agent-msg">⚠ No internet connection — apna internet check karein aur dobara try karein.</div>';
+      holder.innerHTML = '<div class="agent-msg">⚠ No internet connection — check your internet connection and try again.</div>';
       D.toast('No internet connection');
       return;
     }
@@ -1984,9 +2005,10 @@
       const savedIdx = savedNow && savedNow.messages ? savedNow.messages.length - 1 : -1;
       maybeAutoTitle(currentConvId, sel, displayText);
       work.addStep('first', 'Reply from ' + sel.model.name, 'done');
-      notifyUser('Vertex — Kaam pura ho gaya', reply.replace(/[#*`>]/g, '').slice(0, 140));
+      notifyUser('Vertex — Task Completed', reply.replace(/[#*`>]/g, '').slice(0, 140));
       work.finish(true);
       work.answer.innerHTML = agentReplyBlockHTML(reply, savedIdx, null);
+      refreshProjectFilesLive();
       const sc = $('#centerScroll'); if (sc) sc.scrollTop = sc.scrollHeight;
     } catch (e) {
       activeRequestId = null;
@@ -2045,6 +2067,50 @@
     };
     walk(project.tree);
   }
+  function rerenderFilesPanelInPlace() {
+    const rp = document.querySelector('#rpanel');
+    if (!rp || rp.hidden || D.state.panel !== 'files') return;
+    const body = rp.querySelector('.rp-body');
+    if (!body || body.querySelector('#editorBack')) return;
+    const openFolders = new Set([...body.querySelectorAll('.t-row.open[data-folder]')].map((el) => el.dataset.folder));
+    body.innerHTML = window.__vertexFilesHTML();
+    if (openFolders.size) {
+      body.querySelectorAll('.t-row[data-folder]').forEach((row) => {
+        if (openFolders.has(row.dataset.folder)) {
+          row.classList.add('open');
+          const kids = row.nextElementSibling;
+          if (kids && kids.classList.contains('kids')) kids.hidden = false;
+        }
+      });
+    }
+    if (D.wireFiles) D.wireFiles(rp);
+  }
+  let refreshFilesTimer = null;
+  function refreshProjectFilesLive() {
+    if (!project || !V.project || !V.project.tree) return;
+    clearTimeout(refreshFilesTimer);
+    refreshFilesTimer = setTimeout(() => {
+      V.project.tree().then((res) => {
+        if (!res) return;
+        project = res;
+        syncFileIndex();
+        syncFilesButton();
+        rerenderFilesPanelInPlace();
+      }).catch(() => {});
+    }, 120);
+  }
+  function switchActiveProjectUI(res) {
+    if (!res) return;
+    project = res;
+    D.state.project = res.name;
+    syncFileIndex();
+    D.renderCompTop();
+    syncFilesButton();
+    const rp = document.querySelector('#rpanel');
+    if (rp && !rp.hidden && D.state.panel === 'files') {
+      D.openPanel('files');
+    }
+  }
   function applyProject(announce) {
     if (!project) return;
     D.state.project = project.name;
@@ -2054,6 +2120,7 @@
     }
     syncFileIndex();
     D.renderSidebar(); D.renderCompTop(); syncFilesButton();
+    rerenderFilesPanelInPlace();
     if (announce) D.toast('Project connected: ' + project.name);
   }
   async function openFolder() {
@@ -2071,16 +2138,17 @@
       syncFileIndex();
       syncFilesButton();
       V.project.setPath(null).catch(() => {});
+      rerenderFilesPanelInPlace();
       return;
     }
     const rec = savedChats.projects.find((p) => p.name === name);
-    if (rec && rec.path && (!project || project.path !== rec.path)) {
+    if (rec && rec.path) {
       V.project.setPath(rec.path).then((res) => {
-        if (res) { project = res; D.state.project = res.name; syncFileIndex(); D.renderCompTop(); syncFilesButton(); }
+        if (res) switchActiveProjectUI(res);
       }).catch(() => {});
     }
   };
-  // Selecting a saved project switches the working folder to it.
+  // Selecting a saved project immediately switches the working folder and refreshes Files panel.
   document.addEventListener('click', (ev) => {
     const projBtn = ev.target.closest('.proj');
     const selectorItem = ev.target.closest('.mi2');
@@ -2089,9 +2157,9 @@
         ? selectorItem.dataset.label : null);
     if (!name || ev.target.closest('[data-proj-menu]')) return;
     const rec = savedChats.projects.find((p) => p.name === name);
-    if (rec && rec.path && (!project || project.path !== rec.path)) {
+    if (rec && rec.path) {
       V.project.setPath(rec.path).then((res) => {
-        if (res) { project = res; D.state.project = res.name; syncFileIndex(); D.renderCompTop(); syncFilesButton(); }
+        if (res) switchActiveProjectUI(res);
       }).catch(() => {});
     }
   }, true);
@@ -2228,7 +2296,7 @@
         if (activeWork && activeWork.addTerminalNotice) activeWork.addTerminalNotice({ links: ev.links });
       } else if (ev.type === 'prompt' && ev.prompt) {
         if (activeWork && activeWork.addTerminalNotice) activeWork.addTerminalNotice({ prompt: ev.prompt });
-        notifyUser('Vertex — Terminal input chahiye', ev.prompt.slice(0, 140));
+        notifyUser('Vertex — Terminal Input Required', ev.prompt.slice(0, 140));
       } else if (ev.type === 'server' && ev.server) {
         termLiveState.servers = [ev.server];
         renderTerminalStatusBar();
@@ -2478,7 +2546,7 @@
   async function connectMcpReal(ext) {
     const isLocalFree = ['fetch', 'filesystem', 'memory', 'sequentialthinking'].includes(ext.id);
     if (!isLocalFree && !navigator.onLine) {
-      D.toast('No internet connection — apna internet check karein.');
+      D.toast('No internet connection — check your internet and try again.');
       return false;
     }
     D.toast(isLocalFree ? ('Connecting to ' + ext.name + '…') : ('Connecting to ' + ext.name + ' — browser mein login khul raha hai…'));
@@ -2617,12 +2685,12 @@
   }
   if (V.mcp.onApprovalRequest) {
     V.mcp.onApprovalRequest((req) => {
-      if (allowMcpInChat) { V.mcp.approvalResponse(req.requestId, true); return; }
+      if (allowMcpInChat && !req.outsideProject) { V.mcp.approvalResponse(req.requestId, true); return; }
       const card = document.createElement('div');
       card.className = 'approval';
       const ext = extById(req.serverId);
       const builtinTitles = {
-        run_terminal: 'Allow Terminal Command',
+        run_terminal: req.outsideProject ? 'Allow System-Wide Command' : 'Allow Terminal Command',
         send_terminal_input: 'Send Terminal Input',
         write_file: 'Allow File Write',
         edit_file: 'Allow File Edit',
@@ -2631,8 +2699,9 @@
       };
       const isBuiltin = req.serverId === 'vertex';
       const a = req.args || {};
+      const cwdNote = a.cwd ? ' in <code>' + esc(a.cwd) + '</code>' : (project ? ' in <b>' + esc(project.name) + '</b>' : ' on your computer');
       const detail = req.toolName === 'run_terminal'
-        ? 'Vertex wants to run this command' + (project ? ' in <b>' + esc(project.name) + '</b>' : '') + ':'
+        ? 'Vertex wants to run this command' + cwdNote + ':'
           + '<pre class="md-code" style="white-space:pre-wrap;margin:8px 0 0">' + esc(a.command || '') + '</pre>'
         : req.toolName === 'send_terminal_input'
           ? 'Vertex wants to send input <code>' + esc(a.input || '(Enter)') + '</code> to the running terminal.'
@@ -2646,11 +2715,11 @@
       card.innerHTML = '<div class="a-ic"><span class="ms">' + (req.toolName === 'run_terminal' ? 'terminal' : 'shield') + '</span></div>'
         + '<div class="a-body"><div class="a-title">'
         + (isBuiltin ? (builtinTitles[req.toolName] || 'Allow Tool') : 'Allow MCP Tool')
-        + ' <span class="badge pending">Pending</span></div>'
+        + (req.outsideProject ? ' <span class="badge pending" style="background:rgba(251,191,36,.18);color:var(--amber)">Outside Project</span>' : ' <span class="badge pending">Pending</span>') + '</div>'
         + '<div class="a-detail">' + detail + '</div></div>'
         + '<div class="a-btns"><button class="btn" data-ap="deny">Deny</button>'
-        + '<button class="btn" data-ap="once">Allow Once</button>'
-        + '<button class="btn btn-accent" data-ap="chat">Allow in This Chat</button></div>';
+        + '<button class="btn btn-accent" data-ap="once">Allow Once</button>'
+        + (req.outsideProject ? '' : '<button class="btn" data-ap="chat">Allow in This Chat</button>') + '</div>';
       openApprovals.set(req.requestId, card);
       mountAboveComposer(card);
       card.addEventListener('click', (e) => {
@@ -2696,7 +2765,7 @@
     ev.preventDefault(); ev.stopPropagation();
     if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
     if (!navigator.onLine) {
-      D.toast('No internet connection — voice transcription ke liye internet chahiye.');
+      D.toast('No internet connection — internet is required for voice transcription.');
       return;
     }
     try {
@@ -2712,7 +2781,7 @@
         mic.classList.remove('recording');
         stream.getTracks().forEach((t) => t.stop());
         const blob = new Blob(chunks, { type: recordedMime || 'audio/webm' });
-        if (blob.size < 1800) { D.toast('Recording bohat chhoti thi — mic dabayein, bolen, phir dobara dabayein.'); return; }
+        if (blob.size < 1800) { D.toast('Recording was too short — press the mic, speak clearly, then press again.'); return; }
         mic.classList.add('transcribing');
         const prevText = ($('#composerInput') ? $('#composerInput').innerText.trim() : '');
         D.setComposerText('Transcribing…');
@@ -2759,7 +2828,7 @@
       }
       if (peak < 0.004) {
         const err = new Error('Mic silent');
-        err.userMsg = 'Microphone se awaz record nahi hui — mic device ya volume check karein.';
+        err.userMsg = 'No audio was captured — check your microphone device or volume.';
         throw err;
       }
       // Trim long leading/trailing silence while keeping 250ms padding around speech.
@@ -2813,7 +2882,12 @@
       + '<span style="color:var(--green)">+' + (c.added || 0) + '</span><span style="color:var(--red)">-' + (c.removed || 0) + '</span>'
       + '<span class="sp"></span><button class="btn" data-reject-change="' + c.id + '">Reject</button>'
       + '<button class="btn btn-accent" data-accept-change="' + c.id + '">Accept</button></div>'
-      + '<pre class="md-code" style="white-space:pre-wrap;margin:8px 0 18px">' + esc(c.diff || '') + '</pre>'
+      + '<div class="vx-diff-view">' + String(c.diff || '').split('\n').map((line) => {
+        const cls = line.startsWith('+++') || line.startsWith('---') ? 'hdr'
+          : line.startsWith('+') ? 'add'
+          : line.startsWith('-') ? 'del' : '';
+        return '<div class="vx-diff-line' + (cls ? ' ' + cls : '') + '">' + esc(line || ' ') + '</div>';
+      }).join('') + '</div>'
       + (realChanges.length > 1
         ? '<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-reject-all>Reject all</button>'
           + '<button class="btn btn-accent" data-accept-all>Accept all</button></div>' : '');
@@ -2851,6 +2925,7 @@
           try { await V.project.revertChange({ path: ch.path, before: ch.before, existed: ch.existed }); } catch (e) { /* continue */ }
         }
         realChanges.length = 0; reviewIndex = 0; D.toast('All changes rejected — files restored');
+        refreshProjectFilesLive();
       }
       if (body) renderRealReview(body);
       return;
@@ -2874,6 +2949,7 @@
       try {
         await V.project.revertChange({ path: change.path, before: change.before, existed: change.existed });
         D.toast('Rejected — ' + change.path + ' restored');
+        refreshProjectFilesLive();
       } catch (e) { D.toast(errText(e)); return; }
     } else D.toast('Accepted ' + change.path);
     realChanges.splice(idx, 1);

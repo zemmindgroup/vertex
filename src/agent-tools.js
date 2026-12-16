@@ -33,8 +33,16 @@ const BUILTIN_TOOLS = [
   },
   {
     name: 'run_terminal', serverId: 'vertex', toolName: 'run_terminal', builtin: true, needsApproval: true,
-    description: 'Run a terminal command in the selected project folder and return its output. Use this to build, test, install packages, and check errors. For dev servers (expo start, npm run dev, vite...) set background=true: the server keeps running in the live terminal, any previous server is stopped first, and its Local URL, mobile Expo Go exp:// URL, and QR code are shown live in chat. On Windows commands run in cmd.exe, so && works. The user approves each command first.',
-    inputSchema: { type: 'object', properties: { command: { type: 'string', description: 'The shell command to run' }, background: { type: 'boolean', description: 'True for long-running dev servers' } }, required: ['command'] },
+    description: 'Run a terminal command in the selected project folder OR anywhere on the user\'s computer by specifying an optional cwd (any command outside the project folder always asks the user for explicit permission first). Use this to install dependencies (npm install, pip install, etc.), build, test, diagnose system/PATH/environment issues, and start dev servers. For dev servers (expo start, npm run dev, npm start, vite, next dev...) set background=true so the server runs in the live terminal with Local URL, Mobile Expo Go URL, and QR code. On Windows commands run in cmd.exe, so && works.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'The shell command to run' },
+        cwd: { type: 'string', description: 'Optional working directory path (relative to project or absolute anywhere on the computer). Leaving empty uses the project folder.' },
+        background: { type: 'boolean', description: 'True for long-running dev servers' },
+      },
+      required: ['command'],
+    },
   },
   {
     name: 'stop_server', serverId: 'vertex', toolName: 'stop_server', builtin: true, needsApproval: false,
@@ -324,11 +332,19 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
     };
   }
 
-  async function runTerminal(command, background) {
+  async function runTerminal(command, background, rawCwd) {
     const { isServerCommand } = require('./terminal');
+    let resolvedCwd = undefined;
+    if (rawCwd && String(rawCwd).trim()) {
+      const root = getRoot && getRoot();
+      const candidate = String(rawCwd).trim();
+      resolvedCwd = path.isAbsolute(candidate) ? path.resolve(candidate) : path.resolve(root || homeDir || process.cwd(), candidate);
+    }
     if (terminal && (background || isServerCommand(command))) {
       const res = await terminal.startServer(String(command), {
         source: 'ai',
+        cwd: resolvedCwd,
+        signal,
         onOutput,
         onProgress: (srv) => { if (onServer) onServer({ ok: true, ...srv }); },
       });
@@ -346,7 +362,7 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
       return { text: lines.join('\n'), server: res };
     }
     if (terminal) {
-      const res = await terminal.run(String(command), { onOutput, signal, source: 'ai' });
+      const res = await terminal.run(String(command), { onOutput, signal, source: 'ai', cwd: resolvedCwd });
       const body = (res.output || '').trim() ? res.output.slice(-20000) : '(no output)';
       const extras = [];
       if (res.links && res.links.length) extras.push('Links found in terminal output (share relevant links with the user): ' + res.links.join(', '));
@@ -374,7 +390,7 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
         }
         case 'run_terminal': {
           if (!args.command) throw new Error('command is required');
-          return await runTerminal(String(args.command), !!args.background);
+          return await runTerminal(String(args.command), !!args.background, args.cwd);
         }
         case 'stop_server': {
           if (!terminal) return { text: 'No server manager.', isError: true };
@@ -603,7 +619,32 @@ function toolPermissionCategory(tool) {
   return 'mcp';
 }
 
-function resolveToolPermission(tool, settings = {}, args = {}) {
+function isCommandOutsideProject(projectRoot, args = {}) {
+  const root = projectRoot ? path.resolve(projectRoot) : null;
+  const rawCwd = args && args.cwd ? String(args.cwd).trim() : '';
+  if (rawCwd) {
+    if (!root) return true;
+    const resolved = path.isAbsolute(rawCwd) ? path.resolve(rawCwd) : path.resolve(root, rawCwd);
+    const rel = path.relative(root, resolved);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return true;
+  }
+  const cmd = String((args && args.command) || '');
+  if (!root && cmd) return true;
+  // Detect commands targeting system/external paths outside the project folder
+  if (/(?:^|\s|["'])(?:[A-Za-z]:\\|\/etc\/|\/usr\/|\/var\/|~\/|%USERPROFILE%|%APPDATA%|%LOCALAPPDATA%|\$HOME)/i.test(cmd)) {
+    if (!root) return true;
+    const driveRefs = cmd.match(/[A-Za-z]:\\[^\s"'&|;]+/g) || [];
+    for (const ref of driveRefs) {
+      const rel = path.relative(root, path.resolve(ref));
+      if (rel.startsWith('..') || path.isAbsolute(rel)) return true;
+    }
+    if (/(?:^|\s)(?:\/etc\/|\/usr\/|\/var\/|~\/|%USERPROFILE%|%APPDATA%|%LOCALAPPDATA%|\$HOME)/i.test(cmd)) return true;
+  }
+  if (/\bcd\s+(?:\/d\s+)?(?:"[^"]*\.\.[^"]*"|'[^']*\.\.[^']*'|\S*\.\.\S*)/i.test(cmd)) return true;
+  return false;
+}
+
+function resolveToolPermission(tool, settings = {}, args = {}, projectRoot = undefined) {
   const cat = toolPermissionCategory(tool);
   if (cat === 'internal') return 'allow';
   const preset = normalizePermissionPreset(settings && settings.preset);
@@ -621,6 +662,10 @@ function resolveToolPermission(tool, settings = {}, args = {}) {
   }
   const override = explicit(cat);
   if (override === 'deny') return 'deny';
+  // System-wide terminal safety: commands running outside the selected project folder ALWAYS ask permission first!
+  if (cat === 'term' && projectRoot !== undefined && isCommandOutsideProject(projectRoot, args)) {
+    return 'ask';
+  }
   if (preset === 'Auto' && cat === 'term' && isDestructiveCommand(args && args.command)) {
     return 'ask';
   }
@@ -637,5 +682,6 @@ module.exports = {
   normalizePermissionPreset,
   defaultToolPermissionsForPreset,
   isDestructiveCommand,
+  isCommandOutsideProject,
   resolveToolPermission,
 };

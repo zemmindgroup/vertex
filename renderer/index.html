@@ -902,6 +902,18 @@ body.win-max .main{border-radius:18px;border:1px solid var(--border)}
 .vx-think-pulse{width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none;opacity:.45}
 .vx-thinking.active .vx-think-pulse{animation:vxPulse 1.2s ease-in-out infinite}
 @keyframes vxPulse{0%,100%{transform:scale(.85);opacity:.45}50%{transform:scale(1.25);opacity:1}}
+.user-msg-wrap{align-self:flex-end;display:flex;flex-direction:column;align-items:flex-end;max-width:82%;gap:4px}
+.user-msg-wrap .user-msg{max-width:100%;align-self:stretch}
+.user-msg-actions{display:flex;align-items:center;gap:4px;opacity:.65;transition:opacity .15s ease}
+.user-msg-wrap:hover .user-msg-actions{opacity:1}
+.user-msg-actions button{width:26px;height:26px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
+.user-msg-actions button:hover{background:var(--hover);color:var(--text)}
+.user-msg-actions .ms{font-size:1.05rem}
+.vx-diff-view{font-family:'Source Code Pro',monospace;font-size:.82rem;line-height:1.5;background:var(--input);border:1px solid var(--border-soft);border-radius:11px;padding:10px 0;overflow:auto;max-height:58vh;margin:8px 0 16px}
+.vx-diff-line{padding:1px 12px;white-space:pre-wrap;word-break:break-word}
+.vx-diff-line.add{background:var(--diff-add);color:var(--green)}
+.vx-diff-line.del{background:var(--diff-del);color:var(--red)}
+.vx-diff-line.hdr{color:var(--faint);font-weight:600}
 </style>
 </head>
 <body>
@@ -4765,7 +4777,14 @@ function init(){
       pendingAttachments=[];
       renderAttachTiles();
     }
-    th.appendChild(msg);
+    var uWrap=document.createElement("div");uWrap.className="user-msg-wrap";
+    uWrap.appendChild(msg);
+    if(text){
+      var uAct=document.createElement("div");uAct.className="user-msg-actions";
+      uAct.innerHTML='<button type="button" aria-label="Copy message" data-tip="Copy" data-copy-msg data-copy-raw="'+esc(text)+'"><span class="ms">content_copy</span></button>';
+      uWrap.appendChild(uAct);
+    }
+    th.appendChild(uWrap);
     if(window.__vertexRealChat){
       var holder=document.createElement("div");th.appendChild(holder);
       window.__vertexRealChat(text,holder,lang,sentAttachments);

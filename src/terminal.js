@@ -58,8 +58,8 @@ function parseServerInfo(output, command = '') {
     : (portMatch ? Number(portMatch[1]) : null);
   let expUrl = exp ? exp[0].replace(/[.,)]$/, '') : null;
   const isExpo = /\b(expo|metro)\b/i.test(String(command || '')) || /Metro (Bundler|waiting)|Logs for your project/i.test(text);
-  const ready = !!(expUrl || waiting || networkUrl
-    || /Metro (Bundler|waiting)|Web Bundled|Logs for your project|ready in \d|compiled successfully|✓ Ready|listening on|Server running|started server|Local:\s+http/i.test(text));
+  const ready = !!(expUrl || waiting || networkUrl || url
+    || /Metro (Bundler|waiting)|Web Bundled|Logs for your project|ready in \d|compiled successfully|✓ Ready|listening on|Server running|started server|Local:\s+http|Running on http/i.test(text));
   if (!expUrl && isExpo && ready && port) {
     const ip = getLanIp();
     if (ip) expUrl = `exp://${ip}:${port}`;
@@ -222,7 +222,14 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
     };
   }
 
-  function run(command, { onOutput, timeoutMs = 120000, signal, source = 'ai' } = {}) {
+  function run(command, { onOutput, timeoutMs = 180000, signal, source = 'ai', cwd: overrideCwd } = {}) {
+    if (overrideCwd && !setCwd(overrideCwd)) {
+      const msg = `Invalid working directory: ${overrideCwd}`;
+      emitEvent({ type: 'start', command, cwd: currentCwd(), source, running: false });
+      emitEvent({ type: 'chunk', chunk: msg + '\n', source });
+      emitEvent({ type: 'end', command, cwd: currentCwd(), code: 1, source, running: false });
+      return Promise.resolve({ code: 1, output: msg, cwd: currentCwd() });
+    }
     const applied = applyCd(command);
     const runCwd = currentCwd();
     if (applied.cdError) {
@@ -275,10 +282,13 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
     });
   }
 
-  async function startServer(command, { onOutput, onProgress, readyTimeoutMs = 90000, source = 'ai' } = {}) {
+  async function startServer(command, { onOutput, onProgress, readyTimeoutMs = 35000, source = 'ai', cwd: overrideCwd, signal } = {}) {
     // One dev server at a time: stop any previous before starting.
     const stopped = [];
     for (const s of [...servers.values()]) { await stopServer(s.id); stopped.push(s.command); }
+    if (overrideCwd && !setCwd(overrideCwd)) {
+      return { ok: false, output: `Invalid working directory: ${overrideCwd}`, cwd: currentCwd() };
+    }
     const applied = applyCd(command);
     const runCwd = currentCwd();
     if (applied.cdError) return { ok: false, output: applied.cdError, cwd: runCwd };
@@ -316,7 +326,12 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
           output: server.output.slice(-12000), ...extra,
         });
       };
-      const timer = setTimeout(() => settle({ ready: parseServerInfo(server.output, command).ready, note: 'Server still starting in background.' }), readyTimeoutMs);
+      if (signal) {
+        const onAbort = () => { killTree(proc); server.exited = true; servers.delete(id); settle({ ok: false, ready: false, note: 'Stopped by user.' }); };
+        if (signal.aborted) { onAbort(); return; }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      const timer = setTimeout(() => settle({ ready: parseServerInfo(server.output, command).ready, note: 'Server is still starting in background (check Terminal panel).' }), readyTimeoutMs);
       const emit = (d) => {
         const text = stripAnsi(String(d));
         server.output = (server.output + text).slice(-60000);

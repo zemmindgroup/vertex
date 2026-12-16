@@ -11,7 +11,7 @@ const voiceApi = require('./voice');
 const authApi = require('./auth');
 const telemetry = require('./telemetry');
 const { createMcpManager, FREE_MCP_IDS } = require('./mcp');
-const { BUILTIN_TOOLS, createBuiltinExecutor, resolveToolPermission } = require('./agent-tools');
+const { BUILTIN_TOOLS, createBuiltinExecutor, resolveToolPermission, isCommandOutsideProject } = require('./agent-tools');
 const { createTerminal } = require('./terminal');
 
 let win = null;
@@ -109,8 +109,8 @@ function createWindow() {
         trayNotified = true;
         try {
           const n = new Notification({
-            title: 'Vertex — Running in background',
-            body: 'Background tasks aur notifications chalti rahengi. Reopen karne ke liye tray icon par click karein.',
+            title: 'Vertex — Running in Background',
+            body: 'Tasks and notifications continue in the background. Click the tray icon to reopen.',
             icon: path.join(__dirname, '..', 'build', 'icon.png'),
             silent: true,
           });
@@ -132,7 +132,7 @@ function providerConfig(id, extra = {}) {
   return { id, baseUrl: extra.baseUrl || rec.baseUrl || '' };
 }
 
-function requestToolApproval(tool, args, signal) {
+function requestToolApproval(tool, args, signal, extra = {}) {
   if (!win || win.isDestroyed() || !tool) return Promise.resolve(false);
   if (signal && signal.aborted) return Promise.resolve(false);
   const requestId = 'ap' + Date.now() + Math.random().toString(36).slice(2, 8);
@@ -148,7 +148,7 @@ function requestToolApproval(tool, args, signal) {
     setTimeout(() => finish(false), 5 * 60 * 1000).unref();
     if (signal) signal.addEventListener('abort', () => finish(false), { once: true });
     win.webContents.send('mcp:approvalRequest', {
-      requestId, serverId: tool.serverId, toolName: tool.toolName, args: args || {},
+      requestId, serverId: tool.serverId, toolName: tool.toolName, args: args || {}, ...(extra || {}),
     });
   });
 }
@@ -394,14 +394,16 @@ function registerIpc() {
           detail: detail || '', ...(extra || {}),
         });
       };
-      const decision = resolveToolPermission(tool, store.getSettings() || {}, args || {});
+      const projRoot = store.getProjectPath() || null;
+      const outsideProject = (name === 'run_terminal') && isCommandOutsideProject(projRoot, args || {});
+      const decision = resolveToolPermission(tool, store.getSettings() || {}, args || {}, projRoot);
       if (decision === 'deny') {
         if (!isPlan) step('denied', 'Blocked by Tool Permissions in Settings');
         return { text: 'This tool is blocked by the user\'s Tool Permissions setting.', isError: true };
       }
       if (decision === 'ask') {
-        step('running', 'Waiting for approval…', { meta: buildToolMeta(name, args) });
-        const approved = await requestToolApproval(tool, args, signal);
+        step('running', outsideProject ? 'Waiting for system-wide permission…' : 'Waiting for approval…', { meta: buildToolMeta(name, args) });
+        const approved = await requestToolApproval(tool, args, signal, { outsideProject });
         if (!approved) { step('denied', 'Denied'); return { text: 'The user denied this tool call.', isError: true }; }
       }
       if (signal && signal.aborted) return { text: 'Stopped by user.', isError: true };
@@ -450,7 +452,7 @@ function registerIpc() {
       return result;
     };
     return providersApi.chatWithTools(
-      providerConfig(providerId), key, modelId, messages, tools, executeTool, fetch, 20, signal,
+      providerConfig(providerId), key, modelId, messages, tools, executeTool, fetch, 32, signal,
       (narration) => {
         if (win && !win.isDestroyed()) {
           win.webContents.send('chat:step', { status: 'done', serverId: 'vertex', toolName: 'narration', narration });

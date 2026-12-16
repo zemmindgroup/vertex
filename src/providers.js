@@ -201,7 +201,7 @@ function friendlyNetworkError(err, url) {
   const msg = String(err.message || err);
   const code = String((err.cause && err.cause.code) || err.code || '');
   if (!isLocal && (/fetch failed|network|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|ERR_INTERNET_DISCONNECTED/i.test(msg + ' ' + code))) {
-    const netErr = new Error('No internet connection — apna internet check karein aur dobara try karein.');
+    const netErr = new Error('No internet connection — check your internet connection and try again.');
     netErr.code = 'OFFLINE';
     return netErr;
   }
@@ -210,7 +210,8 @@ function friendlyNetworkError(err, url) {
 
 async function callJson(fetchImpl, req, timeoutMs = 60000, signal) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
   if (signal) {
     if (signal.aborted) ctrl.abort();
     else signal.addEventListener('abort', () => ctrl.abort(), { once: true });
@@ -225,6 +226,7 @@ async function callJson(fetchImpl, req, timeoutMs = 60000, signal) {
         signal: ctrl.signal,
       });
     } catch (e) {
+      if (timedOut) throw new Error('The AI provider took too long to respond — please try again.');
       throw friendlyNetworkError(e, req.url);
     }
     const text = await res.text();
@@ -422,7 +424,7 @@ async function chatWithTools(provider, key, model, messages, tools, executeTool,
             name: t.name, description: (t.description || '').slice(0, 1000), parameters: geminiParameters(t.inputSchema),
           })) }],
         },
-      }, 120000, signal);
+      }, 65000, signal);
       emitPhase({ type: 'thinking_end', round, ms: Date.now() - t0 });
       const parts = json.candidates?.[0]?.content?.parts || [];
       const calls = parts.filter((part) => part.functionCall);
@@ -457,7 +459,7 @@ async function chatWithTools(provider, key, model, messages, tools, executeTool,
           model, max_tokens: 4096, system: system || undefined, messages: history,
           tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: sanitizeToolSchema(t.inputSchema) })),
         },
-      }, 120000, signal);
+      }, 65000, signal);
       emitPhase({ type: 'thinking_end', round, ms: Date.now() - t0 });
       const blocks = json.content || [];
       const calls = blocks.filter((b) => b.type === 'tool_use');
@@ -494,7 +496,7 @@ async function chatWithTools(provider, key, model, messages, tools, executeTool,
           function: { name: t.name, description: t.description, parameters: sanitizeToolSchema(t.inputSchema) },
         })),
       },
-    }, 120000, signal);
+    }, 65000, signal);
     emitPhase({ type: 'thinking_end', round, ms: Date.now() - t0 });
     const msg = json.choices?.[0]?.message || {};
     const calls = msg.tool_calls || [];
