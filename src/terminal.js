@@ -37,6 +37,34 @@ function isServerCommand(command) {
   return SERVER_RE.test(s);
 }
 
+function parseRequestedPort(command) {
+  const s = String(command || '');
+  const m = s.match(/(?:--port|-p)\s*(?:=|\s)\s*(\d{2,5})\b/i)
+    || s.match(/\bPORT\s*=\s*(\d{2,5})\b/i);
+  if (!m) return null;
+  const p = Number(m[1]);
+  return p >= 1 && p <= 65535 ? p : null;
+}
+
+const DEFAULT_DEV_PORTS = [3000, 3001, 4000, 5000, 5173, 5174, 5175, 8000, 8080, 8081];
+async function scanLocalPorts(ports = DEFAULT_DEV_PORTS) {
+  const unique = [...new Set((ports || DEFAULT_DEV_PORTS).map(Number).filter((p) => p >= 1 && p <= 65535))];
+  const checks = await Promise.all(unique.map(async (port) => {
+    const tcp = await probeTcpPort(port, '127.0.0.1', 280);
+    if (!tcp.reachable) return null;
+    const url = `http://localhost:${port}/`;
+    const httpProbe = await probeServerLive(url, port, 700);
+    return {
+      port,
+      url,
+      reachable: true,
+      healthy: !!httpProbe.healthy,
+      httpStatus: httpProbe.statusCode || null,
+    };
+  }));
+  return checks.filter(Boolean);
+}
+
 function probeTcpPort(port, host = '127.0.0.1', timeoutMs = 1500) {
   return new Promise((resolve) => {
     const p = Number(port);
@@ -371,16 +399,28 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
     const applied = applyCd(command);
     const runCwd = currentCwd();
     if (applied.cdError) return { ok: false, ready: false, verified: false, output: applied.cdError, cwd: runCwd };
-    const cmd = applied.command || command;
-    // Allow multiple servers in different folders (e.g. backend/ + frontend/ simultaneously),
-    // but ALWAYS stop any existing server in the SAME folder first to prevent port conflicts & vite:command-lock crashes!
+    let cmd = applied.command || command;
+    const requestedPort = parseRequestedPort(cmd);
+    // Allow multiple servers in different folders (e.g. backend/ + frontend/), AND allow a second server
+    // in the SAME folder if the user explicitly requested a DIFFERENT port (e.g. --port 5174)!
+    // Otherwise stop any existing server in the SAME folder first to prevent vite:command-lock & port conflicts.
     const stopped = [];
     const normCwd = path.resolve(runCwd);
+    let siblingInSameCwd = false;
     for (const s of [...servers.values()]) {
       if (path.resolve(s.cwd) === normCwd) {
+        const existingPort = (s.info && s.info.port) || parseRequestedPort(s.command);
+        if (requestedPort && existingPort && requestedPort !== existingPort) {
+          siblingInSameCwd = true;
+          continue;
+        }
         await stopServer(s.id);
         stopped.push(s.command);
       }
+    }
+    // When running a second Vite server on a different port in the same folder, pass --bypass-lock so Vite allows it.
+    if (siblingInSameCwd && /\bvite\b/i.test(cmd) && !/--bypass-lock/i.test(cmd)) {
+      cmd = cmd + ' --bypass-lock';
     }
     const id = 'srv' + (++seq);
     emitEvent({ type: 'start', command, cwd: runCwd, source, isServer: true, serverId: id, running: true });
@@ -625,7 +665,7 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
 
   return {
     run, startServer, stopServer, stopActive, stopAll, sendInput,
-    listServers, verifyServers, currentCwd, setCwd, getLog, getActiveCommand, clearLog,
+    listServers, verifyServers, scanLocalPorts, currentCwd, setCwd, getLog, getActiveCommand, clearLog,
   };
 }
 
@@ -643,6 +683,6 @@ function createQueue() {
 }
 
 module.exports = {
-  shellSpec, stripAnsi, isServerCommand, parseServerInfo, parseTerminalInsights,
-  probeServerLive, qrSvg, createTerminal, createQueue, killTree,
+  shellSpec, stripAnsi, isServerCommand, parseRequestedPort, parseServerInfo, parseTerminalInsights,
+  probeServerLive, scanLocalPorts, qrSvg, createTerminal, createQueue, killTree,
 };

@@ -445,11 +445,12 @@ async function chatWithTools(provider, key, model, messages, tools, executeTool,
         body: {
           systemInstruction: system ? { parts: [{ text: system }] } : undefined,
           contents,
+          generationConfig: { maxOutputTokens: 16384 },
           tools: [{ functionDeclarations: tools.map((t) => ({
             name: t.name, description: (t.description || '').slice(0, 1000), parameters: geminiParameters(t.inputSchema),
           })) }],
         },
-      }, 65000, signal);
+      }, 90000, signal);
       emitPhase({ type: 'thinking_end', round, ms: Date.now() - t0 });
       const parts = json.candidates?.[0]?.content?.parts || [];
       const calls = parts.filter((part) => part.functionCall);
@@ -481,10 +482,10 @@ async function chatWithTools(provider, key, model, messages, tools, executeTool,
         url: `${base}/messages`,
         headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
         body: {
-          model, max_tokens: 4096, system: system || undefined, messages: history,
+          model, max_tokens: 8192, system: system || undefined, messages: history,
           tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: sanitizeToolSchema(t.inputSchema) })),
         },
-      }, 65000, signal);
+      }, 90000, signal);
       emitPhase({ type: 'thinking_end', round, ms: Date.now() - t0 });
       const blocks = json.content || [];
       const calls = blocks.filter((b) => b.type === 'tool_use');

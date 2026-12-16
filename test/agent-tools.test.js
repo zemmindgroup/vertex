@@ -218,3 +218,49 @@ test('fetch_webpage extracts live visual design system (theme-color, external CS
   assert.equal(d.change.existed, true);
   assert.equal(d.change.before, 'filled\n');
 });
+
+test('run_terminal detects already-running healthy server and supports parallel second port on request', async () => {
+  const { createTerminal, parseRequestedPort, scanLocalPorts } = require('../src/terminal');
+  assert.equal(parseRequestedPort('npx vite --port 5174'), 5174);
+  assert.equal(parseRequestedPort('PORT=3001 npm start'), 3001);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-multiport-'));
+  fs.writeFileSync(path.join(dir, 'server.js'), `
+const http = require('http');
+const idx = process.argv.indexOf('--port');
+const reqPort = idx >= 0 ? Number(process.argv[idx + 1]) : 0;
+const s = http.createServer((req, res) => { res.writeHead(200); res.end('PORT_OK_' + s.address().port); });
+s.listen(reqPort, '127.0.0.1', () => { console.log('Local: http://127.0.0.1:' + s.address().port); });
+`);
+  const term = createTerminal({ getRoot: () => dir, homeDir: dir });
+  const ex = createBuiltinExecutor({ getRoot: () => dir, homeDir: dir, terminal: term, onOutput: () => {} });
+  try {
+    // 1. Start first server
+    const r1 = await ex.execute('run_terminal', { command: 'node server.js', background: true });
+    assert.match(r1.text, /VERIFIED LIVE/);
+    const port1 = r1.server.port;
+    assert.ok(port1 > 0);
+
+    // 2. Live port scanner detects it
+    const scanned = await scanLocalPorts([port1]);
+    assert.equal(scanned.length, 1);
+    assert.equal(scanned[0].healthy, true);
+
+    // 3. Calling start again WITHOUT restart or new port reports ALREADY RUNNING instead of duplicating/killing
+    const rDup = await ex.execute('run_terminal', { command: 'node server.js', background: true });
+    assert.match(rDup.text, /ALREADY RUNNING \(VERIFIED LIVE\)/);
+    assert.equal(term.listServers().length, 1);
+
+    // 4. Requesting a DIFFERENT explicit port in the SAME folder keeps #1 running and starts #2 in parallel!
+    const port2 = port1 + 1;
+    const r2 = await ex.execute('run_terminal', { command: `node server.js --port ${port2}`, background: true });
+    assert.match(r2.text, /VERIFIED LIVE/);
+    assert.equal(term.listServers().length, 2);
+
+    const ls = await ex.execute('list_servers', {});
+    assert.match(ls.text, new RegExp(String(port1)));
+    assert.match(ls.text, new RegExp(String(port2)));
+  } finally {
+    await term.stopServer();
+  }
+});

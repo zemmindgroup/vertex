@@ -12,6 +12,7 @@ const authApi = require('./auth');
 const telemetry = require('./telemetry');
 const { createMcpManager, FREE_MCP_IDS } = require('./mcp');
 const { BUILTIN_TOOLS, createBuiltinExecutor, resolveToolPermission, isCommandOutsideProject } = require('./agent-tools');
+const { buildLiveContextNote } = require('./agent-prompt');
 const { createTerminal } = require('./terminal');
 
 let win = null;
@@ -293,15 +294,7 @@ function registerIpc() {
     const connectedMcps = Object.entries(mcpStatus).filter(([, r]) => r.connected)
       .map(([id, r]) => `${id} (${(r.tools || []).length} tools)`);
     const runningServers = terminal ? terminal.listServers() : [];
-    const contextNote = 'Live Vertex state — Connected MCP servers: '
-      + (connectedMcps.length ? connectedMcps.join(', ') : 'none')
-      + '. Running dev servers: '
-      + (runningServers.length ? runningServers.map((x) => `${x.command} at ${x.expUrl || x.url || 'starting'}`).join('; ') : 'none')
-      + '. Platform: ' + process.platform + (process.platform === 'win32' ? ' (terminal is cmd.exe; && works)' : '')
-      + '. STRICT RULES: (1) Only do what the user asked — NEVER start a local dev server unless explicitly requested, and NEVER restart an already-running server unless asked. '
-      + '(2) Answer status questions directly from this live state. '
-      + '(3) For any coding/scaffolding task, ALWAYS build proper nested production folder structures, install required dependencies automatically unless the user explicitly forbade it, and ALWAYS run a verification check (syntax/build/lint/test) in terminal to confirm ZERO errors BEFORE telling the user the task is completed. '
-      + '(4) When finished, give a concise summary: what was built/verified, files changed, and server URL only if a server was requested.';
+    const contextNote = buildLiveContextNote({ connectedMcps, runningServers, platform: process.platform });
     messages = [...messages];
     const sysIdx = messages.findIndex((m) => m.role === 'system');
     if (sysIdx >= 0) messages[sysIdx] = { ...messages[sysIdx], content: messages[sysIdx].content + '\n' + contextNote };
@@ -457,7 +450,7 @@ function registerIpc() {
       return result;
     };
     return providersApi.chatWithTools(
-      providerConfig(providerId), key, modelId, messages, tools, executeTool, fetch, 32, signal,
+      providerConfig(providerId), key, modelId, messages, tools, executeTool, fetch, 48, signal,
       (narration) => {
         if (win && !win.isDestroyed()) {
           win.webContents.send('chat:step', { status: 'done', serverId: 'vertex', toolName: 'narration', narration });

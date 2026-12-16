@@ -58,7 +58,7 @@
   "private": true,
   "scripts": {
     "build-renderer": "python3 scripts/build-renderer.py",
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/store.js && node --check src/providers.js && node --check src/files.js && node --check src/voice.js && node --check src/auth.js && node --check src/mcp.js && node --check src/telemetry.js && node --check renderer/adapter.js && node --check src/agent-tools.js && node --check src/chats.js && node --check src/terminal.js",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/store.js && node --check src/providers.js && node --check src/files.js && node --check src/voice.js && node --check src/auth.js && node --check src/mcp.js && node --check src/telemetry.js && node --check renderer/adapter.js && node --check src/agent-tools.js && node --check src/agent-prompt.js && node --check src/chats.js && node --check src/terminal.js",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win portable",
     "start": "electron .",

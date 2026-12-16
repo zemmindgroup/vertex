@@ -33,13 +33,14 @@ const BUILTIN_TOOLS = [
   },
   {
     name: 'run_terminal', serverId: 'vertex', toolName: 'run_terminal', builtin: true, needsApproval: true,
-    description: 'Run a terminal command in the selected project folder OR anywhere on the user\'s computer by specifying an optional cwd (any command outside the project folder always asks the user for explicit permission first). Use this to install dependencies (npm install, pip install, etc.), build, test, diagnose system/PATH/environment issues, and start dev servers. For dev servers (expo start, npm run dev, npm start, vite, next dev...) set background=true so the server runs in the live terminal with Local URL, Mobile Expo Go URL, and QR code. On Windows commands run in cmd.exe, so && works.',
+    description: 'Run a terminal command in the selected project folder OR anywhere on the user\'s computer by specifying an optional cwd (any command outside the project folder always asks the user for explicit permission first). Use this to install dependencies, build, test, diagnose environment issues, and start dev servers (set background=true for dev servers). If a healthy server is ALREADY running in that folder, Vertex returns ALREADY RUNNING instead of restarting it — pass restart=true ONLY if the user asked to restart, or pass a different --port (e.g. --port 5174) to run a second instance simultaneously. On Windows commands run in cmd.exe, so && works.',
     inputSchema: {
       type: 'object',
       properties: {
         command: { type: 'string', description: 'The shell command to run' },
         cwd: { type: 'string', description: 'Optional working directory path (relative to project or absolute anywhere on the computer). Leaving empty uses the project folder.' },
         background: { type: 'boolean', description: 'True for long-running dev servers' },
+        restart: { type: 'boolean', description: 'Set true ONLY if the user explicitly asked to restart an already-running healthy server' },
       },
       required: ['command'],
     },
@@ -61,7 +62,7 @@ const BUILTIN_TOOLS = [
   },
   {
     name: 'list_servers', serverId: 'vertex', toolName: 'list_servers', builtin: true, needsApproval: false,
-    description: 'Live-verify all dev servers currently running via Vertex. Checks whether each process is still alive, performs a real HTTP/TCP reachability probe on its URL/port, and returns recent terminal output so you can confirm zero runtime errors before telling the user a server is working.',
+    description: 'Scan and live-verify ALL running dev servers (both Vertex-managed servers and any active local dev ports like 3000, 5000, 5173, 5174, 8000, 8080). ALWAYS call this BEFORE starting a server to check if a server is already running!',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -469,8 +470,8 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
     };
   }
 
-  async function runTerminal(command, background, rawCwd) {
-    const { isServerCommand } = require('./terminal');
+  async function runTerminal(command, background, rawCwd, forceRestart = false) {
+    const { isServerCommand, parseRequestedPort } = require('./terminal');
     let resolvedCwd = undefined;
     if (rawCwd && String(rawCwd).trim()) {
       const root = getRoot && getRoot();
@@ -478,6 +479,22 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
       resolvedCwd = path.isAbsolute(candidate) ? path.resolve(candidate) : path.resolve(root || homeDir || process.cwd(), candidate);
     }
     if (terminal && (background || isServerCommand(command))) {
+      // Smart already-running server guard: if a healthy server is ALREADY running in this exact folder
+      // and the user did NOT ask for a restart or a different port, report it cleanly instead of duplicating/killing it!
+      if (!forceRestart && terminal.verifyServers) {
+        const targetCwd = path.resolve(resolvedCwd || (terminal.currentCwd ? terminal.currentCwd() : (getRoot && getRoot()) || process.cwd()));
+        const reqPort = parseRequestedPort(command);
+        const activeList = await terminal.verifyServers();
+        const existing = activeList.find((s) => s.alive && s.healthy && path.resolve(s.cwd || '') === targetCwd);
+        if (existing && (!reqPort || reqPort === existing.port)) {
+          const nextPort = (existing.port || 5173) + 1;
+          return {
+            text: `ALREADY RUNNING (VERIFIED LIVE): A healthy dev server is ALREADY running in ${existing.cwd} at ${existing.expUrl || existing.url} (${existing.httpStatus ? 'HTTP ' + existing.httpStatus : 'TCP OK'}, id ${existing.id}).\n`
+              + `Do NOT start a duplicate server. Inform the user clearly that the server is already running at ${existing.expUrl || existing.url}, and ask if they want to run an additional server on another port (e.g. port ${nextPort}) or restart this one.`,
+            server: existing,
+          };
+        }
+      }
       const res = await terminal.startServer(String(command), {
         source: 'ai',
         cwd: resolvedCwd,
@@ -556,7 +573,7 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
         }
         case 'run_terminal': {
           if (!args.command) throw new Error('command is required');
-          return await runTerminal(String(args.command), !!args.background, args.cwd);
+          return await runTerminal(String(args.command), !!args.background, args.cwd, !!args.restart);
         }
         case 'stop_server': {
           if (!terminal) return { text: 'No server manager.', isError: true };
@@ -581,17 +598,25 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
         case 'list_servers': {
           if (!terminal) return { text: 'No dev server is running.' };
           const list = terminal.verifyServers ? await terminal.verifyServers() : terminal.listServers();
-          if (!list.length) return { text: 'No dev server is currently running.' };
-          return {
-            text: list.map((x) => {
+          const managedPorts = new Set(list.map((x) => x.port).filter(Boolean));
+          const scanned = terminal.scanLocalPorts ? (await terminal.scanLocalPorts()).filter((p) => !managedPorts.has(p.port)) : [];
+          if (!list.length && !scanned.length) return { text: 'No dev server is currently running (managed or on standard local ports 3000/3001/4000/5000/5173/5174/8000/8080/8081).' };
+          const parts = [];
+          if (list.length) {
+            parts.push('Vertex-managed running servers:\n' + list.map((x) => {
               const state = x.alive === false ? 'EXITED/STOPPED'
                 : (x.httpStatus && x.httpStatus >= 400) ? `BROKEN PAGE (HTTP ${x.httpStatus} — MUST FIX!)`
                 : x.healthy ? `VERIFIED LIVE (${x.httpStatus ? 'HTTP ' + x.httpStatus : 'TCP OK'})`
                 : `ALIVE BUT UNREACHABLE (${x.verifyError || 'port not responding'})`;
               return `[${x.id}] ${x.command} — ${state} — ${x.expUrl || x.url || 'no URL'} (cwd ${x.cwd})`
                 + (x.recentOutput ? '\n  Recent logs:\n  ' + x.recentOutput.split('\n').slice(-6).join('\n  ') : '');
-            }).join('\n\n'),
-          };
+            }).join('\n\n'));
+          }
+          if (scanned.length) {
+            parts.push('Other active local dev ports detected on this machine:\n' + scanned.map((p) =>
+              `Port ${p.port} — ${p.healthy ? 'LIVE (HTTP ' + (p.httpStatus || 'OK') + ')' : 'OPEN (' + (p.httpStatus ? 'HTTP ' + p.httpStatus : 'TCP') + ')'} — ${p.url}`).join('\n'));
+          }
+          return { text: parts.join('\n\n') };
         }
         case 'connect_mcp': {
           return { text: 'Connect card shown for MCP: ' + String(args.id || ''), connectMcp: String(args.id || '').toLowerCase() };
