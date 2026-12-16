@@ -2521,18 +2521,10 @@
       refreshMcpViews();
     });
   }
-  function syncNetworkPill() {
-    const pill = document.querySelector('#vxStatusPill');
-    const txt = document.querySelector('#vxStatusText');
-    if (!pill || !txt) return;
-    const online = navigator.onLine !== false;
-    pill.classList.toggle('offline', !online);
-    txt.textContent = online ? 'Vertex · Local' : 'Offline';
-  }
-  syncNetworkPill();
-  window.addEventListener('offline', () => { syncNetworkPill(); D.toast('No internet connection'); });
+  // Network status pill removed from the UI.
+  document.querySelector('#vxStatusPill')?.remove();
+  window.addEventListener('offline', () => { D.toast('No internet connection'); });
   window.addEventListener('online', () => {
-    syncNetworkPill();
     D.toast('Back online');
     if (V.mcp && V.mcp.reconnectAll) V.mcp.reconnectAll().catch(() => {});
   });
