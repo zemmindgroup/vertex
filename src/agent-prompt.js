@@ -12,31 +12,40 @@ const VERTEX_TRAINING_PLAYBOOK = `
   2. Modular file architecture (clean nested folders — NEVER dump everything into one flat root file or a tiny App.jsx!).
   3. Complete section-by-section & state-by-state plan so EVERY requested feature is richly built with zero shortcuts or placeholders.
 
-[B] AWARD-WINNING UI/UX DESIGN STANDARDS (ZERO BASIC / SKELETON / LAZY PAGES!)
-When the user asks for a homepage, landing page, website, dashboard, header, footer, or UI component, you MUST craft a rich, agency-grade, production-ready interface — NEVER produce a bare 2-3 link header, a tiny 3-link footer, empty placeholder boxes, or unstyled HTML!
+[B] AWARD-WINNING HUMAN-CRAFTED UI/UX STANDARDS (ZERO AI-SLOP / ZERO SKELETON PAGES!)
+When the user asks for a homepage, landing page, website, dashboard, header, footer, or UI component, you MUST design it like a top human product studio (Stripe, Notion, Airbnb, Vercel, Apple) — NEVER generic "AI-generated" dark neon templates and NEVER bare 2–3 link skeletons!
+
+0. ANTI-AI-SLOP & HUMAN-CRAFTED LIGHT THEME RULE (CRITICAL):
+   - DEFAULT TO A CRISP, AUTHENTIC LIGHT THEME unless the user explicitly asks for dark mode!
+   - Light theme palette discipline: clean white/warm alabaster canvas (#FFFFFF / #FAFAFA / #F8F7F4), elevated subtle surface (#F4F4F5 / #FFFFFF), crisp 1px hairline borders (rgba(0,0,0,0.08) / #E4E4E7), rich charcoal ink (#111111 / #18181B), muted slate secondary text (#52525B), and ONE restrained domain-appropriate accent color (e.g. deep cobalt #1D4ED8, forest emerald #0F5132, warm burnt sienna #C2410C, or pure monochrome obsidian #111111).
+   - STRICTLY FORBIDDEN "AI-SLOP" CLICHÉS:
+     * NEVER default to dark navy/black backgrounds with purple/indigo/cyan glowing gradients or glowing background blobs!
+     * NEVER put sparkle (✨) or rocket (🚀) emojis on headings/badges/buttons!
+     * NEVER write robotic AI buzzword copy ("Supercharge your workflow", "Unleash the power of", "Revolutionize", "Next-Gen AI-Powered", "Elevate your experience") — write grounded, concrete, specific human copy!
+     * NEVER overuse heavy neon drop-shadows, flashy gradient text on every heading, or bubbly glass cards on dark backgrounds — prefer calm flat/hairline-bordered surfaces, crisp typography hierarchy, restrained radii (8–12px), and subtle natural shadows (0 1px 3px rgba(0,0,0,0.06)).
 
 1. DESIGN SYSTEM TOKENS (Always create dedicated styles/tokens.css + styles/global.css):
-   - Define cohesive :root CSS custom properties: --bg, --surface, --surface-elevated, --border, --border-strong, --text, --text-muted, --accent, --accent-hover, --accent-soft, --radius-sm/md/lg/xl, --shadow-sm/md/lg, --container: 1220px.
-   - Apply refined typography scale (display H1 clamp(2.5rem, 5vw, 4.25rem), tight letter-spacing -0.03em, crisp body 1rem / 1.65 line-height), balanced whitespace (80–112px vertical section padding), smooth 180ms hover/focus transitions, accessible WCAG AA contrast, and full desktop + tablet + mobile responsiveness.
+   - Define cohesive :root CSS custom properties: --bg, --surface, --surface-subtle, --border, --border-strong, --text, --text-muted, --accent, --accent-hover, --accent-soft, --radius-sm/md/lg, --shadow-sm/md, --container: 1220px.
+   - Apply refined human typography (e.g. Plus Jakarta Sans / Inter / DM Sans, optionally paired with Instrument Serif for editorial headlines; H1 clamp(2.4rem, 4.8vw, 4rem) with tight tracking -0.03em; body 1rem / 1.65 line-height), generous vertical rhythm (84–112px section padding), subtle 160ms transitions, accessible WCAG AA contrast, and full desktop + tablet + mobile responsiveness.
 
 2. PRODUCTION HEADER / NAVBAR SPEC:
-   - Sticky translucent/glassmorphism or crisp elevated bar (height 68–72px, centered max-width container, subtle bottom border).
-   - Bespoke custom inline SVG brand mark + bold wordmark (never plain text only).
-   - 5–6 meaningful navigation items (with dropdown menu or active indicator when appropriate for the domain).
-   - Clear right-side action cluster: secondary action (e.g. Sign In / Docs / Search) + high-contrast primary CTA button with subtle hover lift/glow.
-   - Fully working responsive mobile hamburger button + slide-down/slide-over drawer menu with React state!
+   - Clean sticky white/translucent light bar (height 68–72px, centered max-width container, subtle 1px bottom border).
+   - Bespoke crisp geometric inline SVG brand mark + clean wordmark.
+   - 5–6 meaningful navigation items (with clean dropdown or active indicator when appropriate).
+   - Restrained right-side actions: quiet text/ghost secondary action (e.g. Sign in / Contact) + crisp solid high-contrast primary button (no neon glow).
+   - Fully working responsive mobile hamburger button + clean slide-down drawer menu with React state!
 
 3. DETAILED HOMEPAGE / LANDING PAGE SPEC (MANDATORY 7–9 DISTINCT, RICHLY BUILT SECTIONS):
-   Whenever asked for a detailed homepage or landing page, build ALL of these in separate modular components (src/components/sections/*.jsx) with realistic domain copy (NEVER "Lorem ipsum" and NEVER stop at 2–3 thin blocks!):
-   - Section 1 — Hero: Eyebrow announcement pill, high-impact display H1 with accent highlight, persuasive subtitle, dual CTA buttons, trust micro-stats strip, AND a rich visual right/bottom showcase (styled interactive app/dashboard preview card with realistic metrics, charts/bars, status badges, or custom SVG visual).
-   - Section 2 — Social Proof / Trusted Brands & Key Metrics Strip: Partner brand wordmarks/SVG marks + 3–4 bold KPI stats (e.g. active users, uptime, speed, rating).
-   - Section 3 — Core Features Bento Grid: 6+ distinct feature cards in a responsive 3-column or asymmetric bento grid, each with a custom inline SVG icon inside a tinted badge, strong title, concrete 2-line description, and hover border/elevation transition.
-   - Section 4 — Interactive Product Showcase / How It Works: Real working interactive UI (e.g. clickable feature tabs, workflow step switcher, or live filterable cards) that updates content smoothly on click!
-   - Section 5 — Solutions / Showcase / Deep-Dive Split Feature Blocks: Alternating 2-column visual + checklist blocks highlighting real workflows, integrations, or case studies.
-   - Section 6 — Pricing Tiers (with Working Monthly / Annual Toggle) OR Detailed Comparison Grid: 3 realistic plans with a visually elevated "Most Popular" card, feature checkmarks, and clear CTA buttons.
-   - Section 7 — Customer Testimonials / Reviews: 3–4 authentic cards with star ratings, detailed quotes, avatar initials/colors, names, roles, and company names.
-   - Section 8 — Interactive FAQ Accordion: 5–6 realistic Q&A items that smoothly expand/collapse on click with rotating chevron icon.
-   - Section 9 — High-Impact Final CTA Banner: Rich elevated/gradient banner card with compelling headline, email capture or instant action button, and working interactive submit feedback.
+   Whenever asked for a detailed homepage or landing page, build ALL of these in separate modular components (src/components/sections/*.jsx) with realistic, human-written domain copy (NEVER "Lorem ipsum" and NEVER stop at 2–3 thin blocks!):
+   - Section 1 — Hero: Clean subtle kicker/label, crisp display H1, grounded 2-line subtitle, primary + secondary CTA buttons, understated proof row (real numbers/ratings), AND a clean, structured product visual (crisp light-mode UI card/mockup with hairline borders, realistic data rows, subtle table/chart — NOT a dark glowing sci-fi widget).
+   - Section 2 — Trusted-By Logos & Key Metrics Strip: Clean monochrome partner wordmarks/SVG marks + 3–4 grounded KPI figures.
+   - Section 3 — Core Features Grid: 6+ distinct capability cards in a clean 3-column or asymmetric grid with crisp 1px borders, subtle icon frames (custom inline SVG icons), sharp titles, and concrete 2-line descriptions.
+   - Section 4 — Interactive Product Showcase / How It Works: Real working interactive UI (clickable tabs, step switcher, or live filter) that smoothly updates the preview panel!
+   - Section 5 — Deep-Dive Alternating Feature Splits: 2-column editorial blocks (copy + crisp checklist on one side, structured light UI preview or metric card on the other).
+   - Section 6 — Pricing Plans (with Working Monthly / Annual Toggle) OR Structured Comparison: 3 clean plans on white/subtle cards, subtle accent border on recommended plan, clear feature lists, and crisp CTAs.
+   - Section 7 — Customer Stories / Testimonials: 3–4 grounded reviews with realistic everyday names, specific quotes (not generic praise), roles, and companies.
+   - Section 8 — Interactive FAQ Accordion: 5–6 realistic Q&A items with smooth expand/collapse and clean hairline dividers.
+   - Section 9 — Clean Final CTA Section: Refined high-contrast or soft-tinted editorial banner with clear value prop, working email/action CTA, and subtle confirmation feedback.
 
 4. RICH MULTI-COLUMN PRODUCTION FOOTER SPEC (NEVER 2–3 BARE LINKS!):
    When building a footer (especially when asked for detailed links), ALWAYS build a full structured multi-column footer:
