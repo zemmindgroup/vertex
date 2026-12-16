@@ -486,6 +486,19 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
         onProgress: (srv) => { if (onServer) onServer({ ok: true, ...srv }); },
       });
       if (onServer) onServer(res);
+      if (res.pageBroken || (res.httpStatus && res.httpStatus >= 400)) {
+        const tail = (res.output || '').trim().slice(-4000) || '(no output)';
+        return {
+          text: `SERVER PAGE BROKEN — HTTP ${res.httpStatus} at ${res.url || 'localhost'} (cwd ${res.cwd}).\n`
+            + `The server process started, BUT opening ${res.url || 'the URL'} returns HTTP ${res.httpStatus} (page NOT working)!\n`
+            + `Common causes:\n`
+            + `- For Vite: index.html MUST be at the frontend root (e.g. frontend/index.html with <script type="module" src="/src/main.jsx">), NOT inside public/index.html, and vite.config.js must be in frontend/.\n`
+            + `- For Express/Node: missing GET "/" route handler.\n`
+            + `DO NOT tell the user the server is working! Inspect the files, fix the HTTP ${res.httpStatus} root cause, restart the server, and confirm HTTP 200 OK.\n\nRecent terminal output:\n${tail}`,
+          isError: true,
+          server: res,
+        };
+      }
       if (!res.ok || res.exited) {
         const tail = (res.output || '').trim().slice(-6000) || '(no output)';
         return {
@@ -572,7 +585,8 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
           return {
             text: list.map((x) => {
               const state = x.alive === false ? 'EXITED/STOPPED'
-                : x.reachable ? `VERIFIED LIVE (${x.httpStatus ? 'HTTP ' + x.httpStatus : 'TCP OK'})`
+                : (x.httpStatus && x.httpStatus >= 400) ? `BROKEN PAGE (HTTP ${x.httpStatus} — MUST FIX!)`
+                : x.healthy ? `VERIFIED LIVE (${x.httpStatus ? 'HTTP ' + x.httpStatus : 'TCP OK'})`
                 : `ALIVE BUT UNREACHABLE (${x.verifyError || 'port not responding'})`;
               return `[${x.id}] ${x.command} — ${state} — ${x.expUrl || x.url || 'no URL'} (cwd ${x.cwd})`
                 + (x.recentOutput ? '\n  Recent logs:\n  ' + x.recentOutput.split('\n').slice(-6).join('\n  ') : '');

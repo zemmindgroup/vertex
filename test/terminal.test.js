@@ -108,21 +108,27 @@ test('regular web dev server omits QR code and broken mobile link (Expo-only QR)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-web-srv-'));
   const scriptFile = path.join(dir, 'fake-vite.js');
   fs.writeFileSync(scriptFile, [
-    'console.log("  VITE v5.0.0  ready in 200 ms");',
-    'console.log("  Local:   http://localhost:5173/");',
-    'console.log("  Network: http://192.168.1.55:5173/");',
-    'setInterval(function(){}, 1000);',
+    'const http = require("http");',
+    'const s = http.createServer((req, res) => { res.writeHead(200); res.end("<html>OK</html>"); });',
+    's.listen(0, "127.0.0.1", () => {',
+    '  const p = s.address().port;',
+    '  console.log("  VITE v5.0.0  ready in 200 ms");',
+    '  console.log("  Local:   http://127.0.0.1:" + p + "/");',
+    '  console.log("  Network: http://192.168.1.55:" + p + "/");',
+    '});',
   ].join('\n'));
   const term = createTerminal({ getRoot: () => dir, homeDir: dir });
   try {
     const res = await term.startServer(`node "${scriptFile}"`, { readyTimeoutMs: 5000 });
     assert.equal(res.ok, true);
-    assert.equal(res.url, 'http://localhost:5173/');
+    assert.equal(res.verified, true);
+    assert.equal(res.httpStatus, 200);
+    assert.match(res.url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
     assert.equal(res.expUrl, null);
     assert.equal(res.qrSvg, null);
     assert.equal(res.networkUrl, null);
   } finally {
-    term.stopServer();
+    await term.stopServer();
   }
 });
 
@@ -194,6 +200,22 @@ setTimeout(() => { console.error('FATAL CRASH'); process.exit(1); }, 80);
     assert.equal(bad.ok, false);
     assert.equal(bad.exited, true);
     assert.match(bad.output, /FATAL CRASH/);
+
+    // 4. Server returning HTTP 404 (e.g. Vite missing index.html) MUST return ok: false, verified: false, pageBroken: true!
+    fs.writeFileSync(path.join(dir, 'srv404.js'), `
+const http = require('http');
+const s = http.createServer((req, res) => { res.writeHead(404); res.end('Not Found'); });
+s.listen(0, '127.0.0.1', () => { console.log('Local: http://127.0.0.1:' + s.address().port); });
+`);
+    const broken = await term.startServer(`node "${path.join(dir, 'srv404.js')}"`, { cwd: dir, readyTimeoutMs: 5000 });
+    assert.equal(broken.ok, false);
+    assert.equal(broken.verified, false);
+    assert.equal(broken.pageBroken, true);
+    assert.equal(broken.httpStatus, 404);
+
+    // 5. Starting a different command in the SAME cwd stops the previous server in that cwd (prevents vite:command-lock)
+    const replaced = await term.startServer('node server.js --alt', { cwd: feDir, readyTimeoutMs: 5000 });
+    assert.equal(replaced.stoppedPrevious.length, 1);
   } finally {
     await term.stopServer();
   }

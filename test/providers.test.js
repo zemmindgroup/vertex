@@ -169,3 +169,17 @@ test('network failure returns clear No internet connection error', async () => {
     /fetch failed/i,
   );
 });
+
+test('transient 503 high-demand spikes are retried automatically and succeed', async () => {
+  let tries = 0;
+  const flakyFetch = async () => {
+    tries++;
+    if (tries < 3) {
+      return { ok: false, status: 503, statusText: 'Service Unavailable', text: async () => JSON.stringify({ error: { message: 'High demand' } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Recovered OK!' }] } }] }) };
+  };
+  const reply = await P.chat({ id: 'gemini' }, 'k', 'gemini-2.5-flash', [{ role: 'user', content: 'hi' }], flakyFetch);
+  assert.equal(tries, 3);
+  assert.equal(reply, 'Recovered OK!');
+});

@@ -208,41 +208,66 @@ function friendlyNetworkError(err, url) {
   return err;
 }
 
+const RETRYABLE_HTTP = new Set([429, 502, 503, 504]);
+
+function waitRetry(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) return reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    const t = setTimeout(() => { cleanup(); resolve(); }, ms);
+    const onAbort = () => { clearTimeout(t); cleanup(); reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })); };
+    const cleanup = () => { if (signal) signal.removeEventListener('abort', onAbort); };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 async function callJson(fetchImpl, req, timeoutMs = 60000, signal) {
-  const ctrl = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
-  if (signal) {
-    if (signal.aborted) ctrl.abort();
-    else signal.addEventListener('abort', () => ctrl.abort(), { once: true });
-  }
-  try {
-    let res;
+  const maxRetries = 3;
+  const delays = fetchImpl === fetch ? [1500, 3000, 5000] : [10, 20, 30];
+  let lastErr;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+    const onAbort = () => ctrl.abort();
+    if (signal) {
+      if (signal.aborted) ctrl.abort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
     try {
-      res = await fetchImpl(req.url, {
-        method: req.body ? 'POST' : 'GET',
-        headers: req.headers || {},
-        body: req.body ? JSON.stringify(req.body) : undefined,
-        signal: ctrl.signal,
-      });
-    } catch (e) {
-      if (timedOut) throw new Error('The AI provider took too long to respond — please try again.');
-      throw friendlyNetworkError(e, req.url);
+      let res;
+      try {
+        res = await fetchImpl(req.url, {
+          method: req.body ? 'POST' : 'GET',
+          headers: req.headers || {},
+          body: req.body ? JSON.stringify(req.body) : undefined,
+          signal: ctrl.signal,
+        });
+      } catch (e) {
+        if (timedOut) throw new Error('The AI provider took too long to respond — please try again.');
+        throw friendlyNetworkError(e, req.url);
+      }
+      const text = await res.text();
+      let json = {};
+      try { json = JSON.parse(text); } catch { /* keep {} */ }
+      if (!res.ok) {
+        let msg = json.error?.message || json.message || text.slice(0, 300) || res.statusText;
+        if (msg.length > 400) msg = msg.slice(0, 400) + '… (truncated)';
+        const err = new Error(`${res.status}: ${msg}`);
+        err.status = res.status;
+        if (RETRYABLE_HTTP.has(res.status) && attempt < maxRetries && !(signal && signal.aborted)) {
+          lastErr = err;
+          await waitRetry(delays[attempt] || 3000, signal);
+          continue;
+        }
+        throw err;
+      }
+      return json;
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
     }
-    const text = await res.text();
-    let json = {};
-    try { json = JSON.parse(text); } catch { /* keep {} */ }
-    if (!res.ok) {
-      let msg = json.error?.message || json.message || text.slice(0, 300) || res.statusText;
-      if (msg.length > 400) msg = msg.slice(0, 400) + '… (truncated)';
-      const err = new Error(`${res.status}: ${msg}`);
-      err.status = res.status;
-      throw err;
-    }
-    return json;
-  } finally {
-    clearTimeout(timer);
   }
+  throw lastErr || new Error('The AI provider is temporarily unavailable. Please try again.');
 }
 
 async function fetchModels(provider, key, fetchImpl = fetch) {

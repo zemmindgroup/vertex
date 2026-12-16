@@ -34,7 +34,9 @@
     '.vertex-server-card .srv-head{display:flex;align-items:center;gap:8px;font-weight:600}',
     '.vertex-server-card .srv-dot{width:8px;height:8px;border-radius:50%;background:var(--green,#3fb950);flex:none}',
     '.vertex-server-card .srv-dot.stopped{background:var(--red,#f85149)}',
+    '.vertex-server-card .srv-dot.warn{background:#f59e0b}',
     '.vertex-server-card .srv-verified{font-size:.76rem;font-weight:600;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--green,#3fb950) 16%,transparent);color:var(--green,#3fb950);border:1px solid color-mix(in srgb,var(--green,#3fb950) 35%,transparent)}',
+    '.vertex-server-card .srv-broken{font-size:.76rem;font-weight:600;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,#f59e0b 18%,transparent);color:#f59e0b;border:1px solid color-mix(in srgb,#f59e0b 40%,transparent)}',
     '.vertex-server-card .srv-err-tail{margin:4px 0 0;padding:8px 10px;border-radius:8px;background:var(--panel);border:1px solid var(--border-soft);font-family:"Source Code Pro",monospace;font-size:.8rem;color:var(--red,#f85149);white-space:pre-wrap;max-height:110px;overflow:auto}',
     '.vertex-server-card .srv-link-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:.92rem;line-height:1.4}',
     '.vertex-server-card .srv-link{color:var(--accent);text-decoration:underline;cursor:pointer;word-break:break-all}',
@@ -970,12 +972,18 @@
       const isExpo = !!srv.expUrl;
       const mobileUrl = isExpo ? srv.expUrl : '';
       const qr = isExpo && srv.qrSvg ? srv.qrSvg : '';
-      const verifyBadge = srv.verified
-        ? '<span class="srv-verified">' + (srv.httpStatus ? 'Verified · HTTP ' + srv.httpStatus : 'Verified Live') + '</span>'
-        : '';
+      const brokenHttp = !!(srv.httpStatus && srv.httpStatus >= 400);
+      const verifyBadge = brokenHttp
+        ? '<span class="srv-broken">Page Error · HTTP ' + srv.httpStatus + '</span>'
+        : (srv.verified
+          ? '<span class="srv-verified">' + (srv.httpStatus ? 'Verified · HTTP ' + srv.httpStatus : 'Verified Live') + '</span>'
+          : '');
+      const titleText = brokenHttp
+        ? 'Dev Server Error (HTTP ' + srv.httpStatus + ')'
+        : (isExpo ? 'Expo Go Server Running' : 'Dev Server Running');
       card.innerHTML = (qr ? '<div class="srv-qr">' + qr + '</div>' : '')
         + '<div class="srv-body">'
-        + '<div class="srv-head"><span class="srv-dot"></span><span>' + (isExpo ? 'Expo Go Server Running' : 'Dev Server Running') + '</span>' + verifyBadge + '</div>'
+        + '<div class="srv-head"><span class="srv-dot' + (brokenHttp ? ' warn' : '') + '"></span><span>' + titleText + '</span>' + verifyBadge + '</div>'
         + (mobileUrl ? '<div class="srv-link-row"><b>Mobile (Expo Go):</b> <a class="srv-link" data-open-url="' + esc(mobileUrl) + '">' + esc(mobileUrl) + '</a>'
           + '<button class="btn" type="button" data-copy-text="' + esc(mobileUrl) + '"><span class="ms">content_copy</span><span>Copy</span></button></div>' : '')
         + (srv.url ? '<div class="srv-link-row"><b>Local:</b> <a class="srv-link" data-open-url="' + esc(srv.url) + '">' + esc(srv.url) + '</a>'

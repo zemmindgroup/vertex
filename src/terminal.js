@@ -69,27 +69,29 @@ function probeServerLive(url, port, timeoutMs = 2000) {
           let snippet = '';
           res.setEncoding('utf8');
           res.on('data', (c) => { if (snippet.length < 600) snippet += c; });
-          res.on('end', () => finish({ reachable: true, statusCode: res.statusCode, url: parsed.href, snippet: snippet.slice(0, 400) }));
-          res.on('error', () => finish({ reachable: true, statusCode: res.statusCode, url: parsed.href }));
+          const healthy = res.statusCode >= 200 && res.statusCode < 400;
+          const errMsg = healthy ? null : `HTTP ${res.statusCode} ${res.statusMessage || 'Error'}`.trim();
+          res.on('end', () => finish({ reachable: true, healthy, statusCode: res.statusCode, error: errMsg, url: parsed.href, snippet: snippet.slice(0, 400) }));
+          res.on('error', () => finish({ reachable: true, healthy, statusCode: res.statusCode, error: errMsg, url: parsed.href }));
         });
-        req.on('timeout', () => { try { req.destroy(); } catch { /* noop */ } finish({ reachable: false, error: 'HTTP timeout' }); });
+        req.on('timeout', () => { try { req.destroy(); } catch { /* noop */ } finish({ reachable: false, healthy: false, error: 'HTTP timeout' }); });
         req.on('error', async (err) => {
           // Fallback to 127.0.0.1 if localhost resolved to IPv6 ::1 while server bound IPv4 (or vice versa).
           if (parsed.hostname === 'localhost' && (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND')) {
             const p = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80);
             const tcp = await probeTcpPort(p, '127.0.0.1', Math.min(timeoutMs, 1000));
-            if (tcp.reachable) return finish({ reachable: true, statusCode: null, url: parsed.href, note: 'Port open on 127.0.0.1' });
+            if (tcp.reachable) return finish({ reachable: true, healthy: true, statusCode: null, url: parsed.href, note: 'Port open on 127.0.0.1' });
           }
-          finish({ reachable: false, error: err.code || err.message || 'Connection refused' });
+          finish({ reachable: false, healthy: false, error: err.code || err.message || 'Connection refused' });
         });
         return;
       }
     }
     if (port) {
-      probeTcpPort(port, '127.0.0.1', timeoutMs).then(resolve);
+      probeTcpPort(port, '127.0.0.1', timeoutMs).then((r) => resolve({ ...r, healthy: !!r.reachable }));
       return;
     }
-    resolve({ reachable: false, error: 'No URL or port detected' });
+    resolve({ reachable: false, healthy: false, error: 'No URL or port detected' });
   });
 }
 
@@ -370,13 +372,12 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
     const runCwd = currentCwd();
     if (applied.cdError) return { ok: false, ready: false, verified: false, output: applied.cdError, cwd: runCwd };
     const cmd = applied.command || command;
-    // Allow multiple servers (e.g. backend + frontend simultaneously); only stop an existing server
-    // if restarting the exact same command in the same folder.
+    // Allow multiple servers in different folders (e.g. backend/ + frontend/ simultaneously),
+    // but ALWAYS stop any existing server in the SAME folder first to prevent port conflicts & vite:command-lock crashes!
     const stopped = [];
-    const normCmd = String(command).trim();
     const normCwd = path.resolve(runCwd);
     for (const s of [...servers.values()]) {
-      if (String(s.command).trim() === normCmd && path.resolve(s.cwd) === normCwd) {
+      if (path.resolve(s.cwd) === normCwd) {
         await stopServer(s.id);
         stopped.push(s.command);
       }
@@ -433,13 +434,13 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
           output: server.output.slice(-12000), ...extra,
         });
       };
-      // Real post-start stability + live HTTP/TCP verification so Vertex NEVER claims a dead/crashed server is running.
+      // Real post-start stability + live HTTP/TCP verification so Vertex NEVER claims a dead or 404/500 broken server works.
       const verifyAndSettle = async () => {
         if (settled || verifying) return;
         verifying = true;
         try {
           const startVerify = Date.now();
-          let probe = { reachable: false, error: null };
+          let probe = { reachable: false, healthy: false, error: null };
           const maxAttempts = 5;
           for (let attempt = 0; attempt < maxAttempts; attempt++) {
             if (settled || server.exited || proc.exitCode !== null) break;
@@ -447,12 +448,20 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
             if (info.url || info.port) {
               probe = await probeServerLive(info.url, info.port, 1200);
               if (probe.reachable) {
-                server.verified = true;
                 server.httpStatus = probe.statusCode || null;
-                server.verifyError = null;
-                break;
+                if (probe.healthy) {
+                  server.verified = true;
+                  server.verifyError = null;
+                  break;
+                }
+                // Server responded with HTTP 4xx/5xx (e.g. 404 Not Found — missing index.html in Vite!)
+                server.verified = false;
+                server.verifyError = probe.error || `HTTP ${probe.statusCode} error`;
+                // Retry once more in case dev bundler is still warming up, otherwise fail honestly.
+                if (attempt >= 2) break;
+              } else {
+                server.verifyError = probe.error || 'Port not listening yet';
               }
-              server.verifyError = probe.error || 'Port not listening yet';
             }
             if (attempt < maxAttempts - 1) await new Promise((r) => setTimeout(r, 200));
           }
@@ -464,6 +473,11 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
           if (settled) return;
           if (server.exited || proc.exitCode !== null) {
             settle({ ok: false, ready: false, exited: true, exitCode: server.exitCode });
+            return;
+          }
+          // If HTTP server responded with 4xx/5xx (e.g. 404), do NOT report ok=true!
+          if (server.httpStatus && server.httpStatus >= 400) {
+            settle({ ok: false, ready: true, pageBroken: true });
             return;
           }
           settle({ ok: true, ready: true });
@@ -561,7 +575,7 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
       let probe = { reachable: false, error: 'Process exited' };
       if (alive && (info.url || info.port)) {
         probe = await probeServerLive(info.url, info.port, 1800);
-        s.verified = !!probe.reachable;
+        s.verified = !!probe.healthy;
         s.httpStatus = probe.statusCode || null;
         s.verifyError = probe.error || null;
       }
@@ -569,6 +583,7 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
         ...serverPayload(s, info),
         alive,
         reachable: !!probe.reachable,
+        healthy: !!probe.healthy,
         httpStatus: probe.statusCode || null,
         verifyError: probe.error || null,
         recentOutput: s.output.trim().split(/\r?\n/).slice(-18).join('\n'),
