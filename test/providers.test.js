@@ -72,3 +72,100 @@ test('store encrypts keys and never exposes them publicly', () => {
   const store2 = createStore(dir, fakeSafe);
   assert.equal(store2.getProviderKey('groq'), 'secret-key-123');
 });
+
+test('transcribeWithGemini sends inline audio and parses verbatim text', async () => {
+  const fake = async (url, opts) => {
+    assert.match(url, /gemini-2\.5-flash:generateContent/);
+    const body = JSON.parse(opts.body);
+    assert.equal(body.contents[0].parts[1].inlineData.mimeType, 'audio/wav');
+    return {
+      ok: true,
+      text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: 'expo go mein run karo' }] } }] }),
+    };
+  };
+  const out = await P.transcribeWithGemini('k', 'gemini-2.5-flash', 'UklGRg==', 'audio/wav', 'ur-Latn', fake);
+  assert.equal(out, 'expo go mein run karo');
+});
+
+test('chatWithTools emits live narration via onThought before tool execution', async () => {
+  let call = 0;
+  const thoughts = [];
+  const fake = async () => {
+    call++;
+    if (call === 1) {
+      return {
+        ok: true,
+        text: async () => JSON.stringify({
+          candidates: [{ content: { parts: [
+            { text: 'Pehle files check kar raha hoon.' },
+            { functionCall: { name: 'list_files', args: {} } },
+          ] } }],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      text: async () => JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'Sab files mil gayin.' }] } }],
+      }),
+    };
+  };
+  const tools = [{ name: 'list_files', description: 'list', inputSchema: { type: 'object', properties: {} } }];
+  const reply = await P.chatWithTools(
+    { id: 'gemini' }, 'k', 'gemini-2.5-flash', [{ role: 'user', content: 'check files' }],
+    tools, async () => ({ text: 'app.js' }), fake, 5, undefined, (t) => thoughts.push(t),
+  );
+  assert.deepEqual(thoughts, ['Pehle files check kar raha hoon.']);
+  assert.equal(reply, 'Sab files mil gayin.');
+});
+
+test('files.parseAttachment extracts PDF text + base64 and providers attach natively', () => {
+  const zlib = require('zlib');
+  const filesApi = require('../src/files');
+  const streamData = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Hello Vertex PDF Report) Tj ET', 'latin1'));
+  const pdfBuf = Buffer.concat([
+    Buffer.from('%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n', 'latin1'),
+    streamData,
+    Buffer.from('\nendstream\nendobj\n%%EOF', 'latin1'),
+  ]);
+  const parsed = filesApi.parseAttachment({
+    name: 'report.pdf', mimeType: 'application/pdf', base64: pdfBuf.toString('base64'),
+  });
+  assert.equal(parsed.kind, 'pdf');
+  assert.equal(parsed.mimeType, 'application/pdf');
+  assert.ok(parsed.base64.length > 20);
+  assert.match(parsed.text, /Hello Vertex PDF Report/);
+
+  const gem = P.chatRequest({ id: 'gemini' }, 'k', 'gemini-2.5-flash', [
+    { role: 'user', content: 'What is in this PDF?', attachments: [parsed] },
+  ]);
+  const parts = gem.body.contents[0].parts;
+  assert.ok(parts.some((p) => p.inlineData && p.inlineData.mimeType === 'application/pdf' && p.inlineData.data === parsed.base64));
+
+  const claude = P.chatRequest({ id: 'claude' }, 'k', 'claude-sonnet-4-5', [
+    { role: 'user', content: 'Read PDF', attachments: [parsed] },
+  ]);
+  assert.ok(claude.body.messages[0].content.some((b) => b.type === 'document' && b.source.media_type === 'application/pdf'));
+
+  const oai = P.chatRequest({ id: 'openai' }, 'k', 'gpt-4o', [
+    { role: 'user', content: 'Read PDF', attachments: [parsed] },
+  ]);
+  assert.match(oai.body.messages[0].content, /Hello Vertex PDF Report/);
+});
+
+test('network failure returns clear No internet connection error', async () => {
+  const offlineFetch = async () => {
+    const err = new TypeError('fetch failed');
+    err.cause = Object.assign(new Error('getaddrinfo ENOTFOUND api.groq.com'), { code: 'ENOTFOUND' });
+    throw err;
+  };
+  await assert.rejects(
+    () => P.chat({ id: 'groq' }, 'k', 'llama-3.3-70b-versatile', [{ role: 'user', content: 'hi' }], offlineFetch),
+    /No internet connection/i,
+  );
+  // Localhost (Ollama) errors keep local connection detail rather than claiming no internet.
+  await assert.rejects(
+    () => P.fetchModels({ id: 'ollama' }, '', async () => { throw new TypeError('fetch failed'); }),
+    /fetch failed/i,
+  );
+});

@@ -59,6 +59,80 @@ function parseModels(provider, json) {
   return list.filter((m) => m.id).slice(0, 200);
 }
 
+function geminiParts(m) {
+  const parts = [];
+  const text = String(m.content || '');
+  if (text) parts.push({ text });
+  const atts = Array.isArray(m.attachments) ? m.attachments : [];
+  for (const att of atts) {
+    if (!att) continue;
+    if ((att.kind === 'image' || att.kind === 'pdf') && att.base64) {
+      parts.push({ text: `[Attached ${att.kind === 'pdf' ? 'PDF document' : 'image'}: ${att.name || 'file'}]` });
+      parts.push({ inlineData: { mimeType: att.mimeType || (att.kind === 'pdf' ? 'application/pdf' : 'image/png'), data: att.base64 } });
+    } else if (att.text) {
+      parts.push({ text: `--- File: ${att.name || 'file'} ---\n${String(att.text).slice(0, 60000)}` });
+    } else if (att.kind === 'binary') {
+      parts.push({ text: `[Attached binary file: ${att.name || 'file'} (${att.size || 0} bytes) — unsupported binary format]` });
+    }
+  }
+  if (!parts.length) parts.push({ text: '' });
+  return parts;
+}
+
+function claudeMessage(m) {
+  const atts = Array.isArray(m.attachments) ? m.attachments : [];
+  if (!atts.length) return { role: m.role, content: m.content };
+  const blocks = [];
+  if (m.content) blocks.push({ type: 'text', text: String(m.content) });
+  for (const att of atts) {
+    if (!att) continue;
+    if (att.kind === 'image' && att.base64) {
+      blocks.push({ type: 'image', source: { type: 'base64', media_type: att.mimeType || 'image/png', data: att.base64 } });
+    } else if (att.kind === 'pdf' && att.base64) {
+      blocks.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: att.base64 } });
+    } else if (att.text) {
+      blocks.push({ type: 'text', text: `--- File: ${att.name || 'file'} ---\n${String(att.text).slice(0, 60000)}` });
+    }
+  }
+  return { role: m.role, content: blocks.length ? blocks : String(m.content || '') };
+}
+
+function openaiMessage(m) {
+  const atts = Array.isArray(m.attachments) ? m.attachments : [];
+  if (!atts.length) return { role: m.role, content: m.content };
+  const hasImage = atts.some((a) => a && a.kind === 'image' && a.base64);
+  const textParts = [String(m.content || '')];
+  for (const att of atts) {
+    if (!att || att.kind === 'image') continue;
+    if (att.text) textParts.push(`--- File: ${att.name || 'file'} ---\n${String(att.text).slice(0, 60000)}`);
+    else if (att.kind === 'pdf') textParts.push(`[Attached PDF: ${att.name || 'file'} — no plain text could be extracted; connect Gemini or Claude for full visual PDF reading]`);
+    else if (att.kind === 'binary') textParts.push(`[Attached binary file: ${att.name || 'file'} (${att.size || 0} bytes)]`);
+  }
+  const combinedText = textParts.filter(Boolean).join('\n\n');
+  if (!hasImage) return { role: m.role, content: combinedText };
+  const content = [];
+  if (combinedText) content.push({ type: 'text', text: combinedText });
+  for (const att of atts) {
+    if (att && att.kind === 'image' && att.base64) {
+      content.push({ type: 'image_url', image_url: { url: `data:${att.mimeType || 'image/png'};base64,${att.base64}` } });
+    }
+  }
+  return { role: m.role, content };
+}
+
+function plainMessage(m) {
+  const atts = Array.isArray(m.attachments) ? m.attachments : [];
+  if (!atts.length) return { role: m.role, content: m.content };
+  const parts = [String(m.content || '')];
+  const images = [];
+  for (const att of atts) {
+    if (!att) continue;
+    if (att.kind === 'image' && att.base64) images.push(att.base64);
+    else if (att.text) parts.push(`--- File: ${att.name || 'file'} ---\n${String(att.text).slice(0, 60000)}`);
+  }
+  return { role: m.role, content: parts.filter(Boolean).join('\n\n'), ...(images.length ? { images } : {}) };
+}
+
 function chatRequest(provider, key, model, messages) {
   const base = baseUrl(provider);
   const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
@@ -72,7 +146,7 @@ function chatRequest(provider, key, model, messages) {
           systemInstruction: system ? { parts: [{ text: system }] } : undefined,
           contents: turns.map((m) => ({
             role: m.role === 'assistant' ? 'model' : 'user',
-            parts: [{ text: m.content }],
+            parts: geminiParts(m),
           })),
         },
       };
@@ -80,25 +154,25 @@ function chatRequest(provider, key, model, messages) {
       return {
         url: `${base}/messages`,
         headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-        body: { model, max_tokens: 4096, system: system || undefined, messages: turns },
+        body: { model, max_tokens: 4096, system: system || undefined, messages: turns.map(claudeMessage) },
       };
     case 'cohere':
       return {
         url: `${base}/chat`,
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-        body: { model, messages },
+        body: { model, messages: messages.map((m) => ({ role: m.role, content: plainMessage(m).content })) },
       };
     case 'ollama':
       return {
         url: `${base}/api/chat`,
         headers: { 'Content-Type': 'application/json' },
-        body: { model, messages, stream: false },
+        body: { model, messages: messages.map(plainMessage), stream: false },
       };
     default:
       return {
         url: `${base}/chat/completions`,
         headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-        body: { model, messages },
+        body: { model, messages: messages.map(openaiMessage) },
       };
   }
 }
@@ -120,21 +194,45 @@ function parseChat(provider, json) {
   }
 }
 
-async function callJson(fetchImpl, req, timeoutMs = 60000) {
+function friendlyNetworkError(err, url) {
+  if (!err) return err;
+  if (err.name === 'AbortError' || /abort/i.test(String(err.message || ''))) return err;
+  const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(String(url || ''));
+  const msg = String(err.message || err);
+  const code = String((err.cause && err.cause.code) || err.code || '');
+  if (!isLocal && (/fetch failed|network|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|ERR_INTERNET_DISCONNECTED/i.test(msg + ' ' + code))) {
+    const netErr = new Error('No internet connection — apna internet check karein aur dobara try karein.');
+    netErr.code = 'OFFLINE';
+    return netErr;
+  }
+  return err;
+}
+
+async function callJson(fetchImpl, req, timeoutMs = 60000, signal) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  if (signal) {
+    if (signal.aborted) ctrl.abort();
+    else signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+  }
   try {
-    const res = await fetchImpl(req.url, {
-      method: req.body ? 'POST' : 'GET',
-      headers: req.headers || {},
-      body: req.body ? JSON.stringify(req.body) : undefined,
-      signal: ctrl.signal,
-    });
+    let res;
+    try {
+      res = await fetchImpl(req.url, {
+        method: req.body ? 'POST' : 'GET',
+        headers: req.headers || {},
+        body: req.body ? JSON.stringify(req.body) : undefined,
+        signal: ctrl.signal,
+      });
+    } catch (e) {
+      throw friendlyNetworkError(e, req.url);
+    }
     const text = await res.text();
     let json = {};
     try { json = JSON.parse(text); } catch { /* keep {} */ }
     if (!res.ok) {
-      const msg = json.error?.message || json.message || text.slice(0, 300) || res.statusText;
+      let msg = json.error?.message || json.message || text.slice(0, 300) || res.statusText;
+      if (msg.length > 400) msg = msg.slice(0, 400) + '… (truncated)';
       const err = new Error(`${res.status}: ${msg}`);
       err.status = res.status;
       throw err;
@@ -150,8 +248,8 @@ async function fetchModels(provider, key, fetchImpl = fetch) {
   return parseModels(provider, json);
 }
 
-async function chat(provider, key, model, messages, fetchImpl = fetch) {
-  const json = await callJson(fetchImpl, chatRequest(provider, key, model, messages));
+async function chat(provider, key, model, messages, fetchImpl = fetch, signal) {
+  const json = await callJson(fetchImpl, chatRequest(provider, key, model, messages), 60000, signal);
   const text = parseChat(provider, json);
   if (!text) throw new Error('The provider returned an empty reply.');
   return text;
@@ -166,10 +264,142 @@ function supportsTools(provider) {
   return ['openai-compatible', 'gemini', 'claude'].includes(kind(provider));
 }
 
-async function chatWithTools(provider, key, model, messages, tools, executeTool, fetchImpl = fetch, maxRounds = 8) {
-  if (!tools || !tools.length || !supportsTools(provider)) {
-    return chat(provider, key, model, messages, fetchImpl);
+
+/* MCP servers (e.g. Notion) send full JSON Schema ($schema/$defs/$ref/
+   additionalProperties/…). Gemini's functionDeclarations only accept a
+   small OpenAPI subset and 400 on unknown fields, so sanitize deeply:
+   inline local $refs, merge allOf, collapse anyOf/oneOf, drop every
+   unsupported keyword. */
+const GEMINI_SCHEMA_KEYS = new Set(['type', 'description', 'enum', 'nullable',
+  'properties', 'required', 'items', 'minimum', 'maximum', 'minItems',
+  'maxItems', 'minLength', 'maxLength', 'minProperties', 'maxProperties', 'format', 'default']);
+const GEMINI_FORMATS = new Set(['float', 'double', 'int32', 'int64', 'date', 'date-time', 'enum']);
+
+function resolveRef(ref, root) {
+  if (!ref || !ref.startsWith('#/')) return null;
+  let node = root;
+  for (const part of ref.slice(2).split('/')) {
+    node = node && node[part.replace(/~1/g, '/').replace(/~0/g, '~')];
   }
+  return node && typeof node === 'object' ? node : null;
+}
+
+function sanitizeGeminiSchema(schema, root, depth = 0) {
+  if (!schema || typeof schema !== 'object' || depth > 12) return { type: 'object', properties: {} };
+  root = root || schema;
+  if (schema.$ref) {
+    const target = resolveRef(schema.$ref, root);
+    if (!target) return { type: 'string' };
+    const merged = { ...target };
+    if (schema.description) merged.description = schema.description;
+    return sanitizeGeminiSchema(merged, root, depth + 1);
+  }
+  if (Array.isArray(schema.allOf) && schema.allOf.length) {
+    const merged = { type: 'object', properties: {}, required: [] };
+    for (const part of schema.allOf) {
+      const sub = sanitizeGeminiSchema(part, root, depth + 1);
+      Object.assign(merged.properties, sub.properties || {});
+      merged.required.push(...(sub.required || []));
+      if (sub.description && !merged.description) merged.description = sub.description;
+    }
+    if (schema.properties) {
+      for (const [k, v] of Object.entries(schema.properties)) {
+        merged.properties[k] = sanitizeGeminiSchema(v, root, depth + 1);
+      }
+    }
+    if (schema.required) merged.required.push(...schema.required);
+    merged.required = [...new Set(merged.required)].filter((k) => merged.properties[k]);
+    if (!merged.required.length) delete merged.required;
+    if (schema.description) merged.description = schema.description;
+    return merged;
+  }
+  const variants = schema.anyOf || schema.oneOf;
+  if (Array.isArray(variants) && variants.length) {
+    const nonNull = variants.filter((v) => v && v.type !== 'null');
+    const pick = nonNull.find((v) => v.type === 'object' || v.properties || v.$ref) || nonNull[0] || variants[0];
+    const out = sanitizeGeminiSchema(pick, root, depth + 1);
+    if (nonNull.length !== variants.length) out.nullable = true;
+    if (schema.description) out.description = schema.description;
+    return out;
+  }
+  const out = {};
+  let type = schema.type;
+  if (Array.isArray(type)) {
+    if (type.includes('null')) out.nullable = true;
+    type = type.find((t) => t !== 'null') || 'string';
+  }
+  if (schema.const !== undefined) { out.type = typeof schema.const === 'number' ? 'number' : 'string'; out.enum = [String(schema.const)]; }
+  else if (['string', 'number', 'integer', 'boolean', 'array', 'object'].includes(type)) out.type = type;
+  else if (schema.properties) out.type = 'object';
+  else if (schema.items) out.type = 'array';
+  else if (schema.enum) out.type = 'string';
+  if (schema.description) out.description = String(schema.description).slice(0, 1000);
+  if (Array.isArray(schema.enum) && schema.enum.length) {
+    out.enum = schema.enum.map(String).slice(0, 100);
+    if (!out.type) out.type = 'string';
+  }
+  if (schema.nullable) out.nullable = true;
+  for (const k of ['minimum', 'maximum', 'minItems', 'maxItems', 'minLength', 'maxLength', 'minProperties', 'maxProperties']) {
+    if (typeof schema[k] === 'number') out[k] = schema[k];
+  }
+  if (schema.format && GEMINI_FORMATS.has(schema.format)) out.format = schema.format;
+  if (out.type === 'object' || schema.properties) {
+    out.type = 'object';
+    out.properties = {};
+    for (const [k, v] of Object.entries(schema.properties || {})) {
+      out.properties[k] = sanitizeGeminiSchema(v, root, depth + 1);
+    }
+    if (Array.isArray(schema.required)) {
+      const req = schema.required.filter((k) => out.properties[k]);
+      if (req.length) out.required = req;
+    }
+  }
+  if (out.type === 'array') {
+    out.items = schema.items ? sanitizeGeminiSchema(schema.items, root, depth + 1) : { type: 'string' };
+  }
+  for (const k of Object.keys(out)) if (!GEMINI_SCHEMA_KEYS.has(k)) delete out[k];
+  if (!out.type) out.type = 'string';
+  return out;
+}
+
+function geminiParameters(schema) {
+  const out = sanitizeGeminiSchema(schema || { type: 'object', properties: {} });
+  if (out.type !== 'object') return { type: 'object', properties: {} };
+  if (!out.properties) out.properties = {};
+  return out;
+}
+
+/* OpenAI/Claude accept full JSON Schema, but unresolved local $refs and
+   $schema still break some endpoints — inline refs, drop $schema/$defs. */
+function sanitizeToolSchema(schema, root, depth = 0) {
+  if (!schema || typeof schema !== 'object' || depth > 12) return { type: 'object', properties: {} };
+  root = root || schema;
+  if (schema.$ref) {
+    const target = resolveRef(schema.$ref, root);
+    if (!target) return { type: 'string' };
+    return sanitizeToolSchema({ ...target, ...(schema.description ? { description: schema.description } : {}) }, root, depth + 1);
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (['$schema', '$id', '$defs', 'definitions'].includes(k)) continue;
+    if (k === 'properties' && v && typeof v === 'object') {
+      out.properties = {};
+      for (const [pk, pv] of Object.entries(v)) out.properties[pk] = sanitizeToolSchema(pv, root, depth + 1);
+    } else if (k === 'items' && v && typeof v === 'object' && !Array.isArray(v)) {
+      out.items = sanitizeToolSchema(v, root, depth + 1);
+    } else if (['anyOf', 'oneOf', 'allOf'].includes(k) && Array.isArray(v)) {
+      out[k] = v.map((x) => sanitizeToolSchema(x, root, depth + 1));
+    } else out[k] = v;
+  }
+  if (!out.type && !out.anyOf && !out.oneOf && !out.allOf) { out.type = 'object'; out.properties = out.properties || {}; }
+  return out;
+}
+
+async function chatWithTools(provider, key, model, messages, tools, executeTool, fetchImpl = fetch, maxRounds = 8, signal, onThought, onPhase) {
+  if (!tools || !tools.length || !supportsTools(provider)) {
+    return chat(provider, key, model, messages, fetchImpl, signal);
+  }
+  const emitPhase = (ev) => { if (onPhase) { try { onPhase(ev); } catch { /* ignore */ } } };
   const base = baseUrl(provider);
   const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
   const turns = messages.filter((m) => m.role !== 'system');
@@ -177,9 +407,11 @@ async function chatWithTools(provider, key, model, messages, tools, executeTool,
   if (kind(provider) === 'gemini') {
     const contents = turns.map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.content }],
+      parts: geminiParts(m),
     }));
     for (let round = 0; round <= maxRounds; round++) {
+      const t0 = Date.now();
+      emitPhase({ type: 'thinking_start', round });
       const json = await callJson(fetchImpl, {
         url: `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key || '')}`,
         headers: { 'Content-Type': 'application/json' },
@@ -187,10 +419,11 @@ async function chatWithTools(provider, key, model, messages, tools, executeTool,
           systemInstruction: system ? { parts: [{ text: system }] } : undefined,
           contents,
           tools: [{ functionDeclarations: tools.map((t) => ({
-            name: t.name, description: t.description, parameters: t.inputSchema,
+            name: t.name, description: (t.description || '').slice(0, 1000), parameters: geminiParameters(t.inputSchema),
           })) }],
         },
-      });
+      }, 120000, signal);
+      emitPhase({ type: 'thinking_end', round, ms: Date.now() - t0 });
       const parts = json.candidates?.[0]?.content?.parts || [];
       const calls = parts.filter((part) => part.functionCall);
       if (!calls.length || round === maxRounds) {
@@ -199,6 +432,8 @@ async function chatWithTools(provider, key, model, messages, tools, executeTool,
         if (calls.length) throw new Error('Tool-call limit reached before the model finished.');
         throw new Error('The provider returned an empty reply.');
       }
+      const preText = parts.filter((part) => part.text).map((part) => part.text).join('').trim();
+      if (preText && onThought) { try { onThought(preText); } catch { /* ignore */ } }
       contents.push({ role: 'model', parts });
       const responses = [];
       for (const call of calls) {
@@ -211,16 +446,19 @@ async function chatWithTools(provider, key, model, messages, tools, executeTool,
   }
 
   if (kind(provider) === 'claude') {
-    const history = turns.map((m) => ({ role: m.role, content: m.content }));
+    const history = turns.map(claudeMessage);
     for (let round = 0; round <= maxRounds; round++) {
+      const t0 = Date.now();
+      emitPhase({ type: 'thinking_start', round });
       const json = await callJson(fetchImpl, {
         url: `${base}/messages`,
         headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
         body: {
           model, max_tokens: 4096, system: system || undefined, messages: history,
-          tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema })),
+          tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: sanitizeToolSchema(t.inputSchema) })),
         },
-      });
+      }, 120000, signal);
+      emitPhase({ type: 'thinking_end', round, ms: Date.now() - t0 });
       const blocks = json.content || [];
       const calls = blocks.filter((b) => b.type === 'tool_use');
       if (!calls.length || round === maxRounds) {
@@ -229,6 +467,8 @@ async function chatWithTools(provider, key, model, messages, tools, executeTool,
         if (calls.length) throw new Error('Tool-call limit reached before the model finished.');
         throw new Error('The provider returned an empty reply.');
       }
+      const preText = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+      if (preText && onThought) { try { onThought(preText); } catch { /* ignore */ } }
       history.push({ role: 'assistant', content: blocks });
       const results = [];
       for (const call of calls) {
@@ -240,8 +480,10 @@ async function chatWithTools(provider, key, model, messages, tools, executeTool,
   }
 
   // OpenAI-compatible (OpenAI, Groq, Grok, OpenRouter, DeepSeek, …)
-  const history = messages.map((m) => ({ role: m.role, content: m.content }));
+  const history = messages.map(openaiMessage);
   for (let round = 0; round <= maxRounds; round++) {
+    const t0 = Date.now();
+    emitPhase({ type: 'thinking_start', round });
     const json = await callJson(fetchImpl, {
       url: `${base}/chat/completions`,
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
@@ -249,16 +491,20 @@ async function chatWithTools(provider, key, model, messages, tools, executeTool,
         model, messages: history,
         tools: tools.map((t) => ({
           type: 'function',
-          function: { name: t.name, description: t.description, parameters: t.inputSchema },
+          function: { name: t.name, description: t.description, parameters: sanitizeToolSchema(t.inputSchema) },
         })),
       },
-    });
+    }, 120000, signal);
+    emitPhase({ type: 'thinking_end', round, ms: Date.now() - t0 });
     const msg = json.choices?.[0]?.message || {};
     const calls = msg.tool_calls || [];
     if (!calls.length || round === maxRounds) {
       if (msg.content) return msg.content;
       if (calls.length) throw new Error('Tool-call limit reached before the model finished.');
       throw new Error('The provider returned an empty reply.');
+    }
+    if (msg.content && String(msg.content).trim() && onThought) {
+      try { onThought(String(msg.content).trim()); } catch { /* ignore */ }
     }
     history.push({ role: 'assistant', content: msg.content || null, tool_calls: calls });
     for (const call of calls) {
@@ -289,19 +535,73 @@ async function transcribeWithKey(providerId, key, audioBuffer, mimeType, languag
   const ext = (mimeType || '').includes('mp4') ? 'm4a' : (mimeType || '').includes('wav') ? 'wav' : 'webm';
   form.append('file', new Blob([audioBuffer], { type: mimeType || 'audio/webm' }), `dictation.${ext}`);
   form.append('model', ep.model);
-  if (language && language !== 'ur-Latn') form.append('language', language.split('-')[0]);
-  const res = await fetchImpl(ep.url, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key}` },
-    body: form,
-  });
+  form.append('temperature', '0');
+  if (language === 'ur-Latn') {
+    form.append('prompt', 'Roman Urdu and English developer speech: Expo Go, terminal, QR code, React Native, GitHub, API, file edit karo, server start karo.');
+  } else if (language && language !== 'auto') {
+    form.append('language', language.split('-')[0]);
+    form.append('prompt', 'Developer speech: Expo Go, terminal, QR code, React, Node.js, GitHub, MCP, API.');
+  } else {
+    form.append('prompt', 'Auto-detect spoken language verbatim (English, Urdu, Hindi, Arabic, etc.) with developer terms: Expo Go, terminal, QR code, React, Node.js, GitHub, API.');
+  }
+  let res;
+  try {
+    res = await fetchImpl(ep.url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}` },
+      body: form,
+    });
+  } catch (e) {
+    throw friendlyNetworkError(e, ep.url);
+  }
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`${res.status}: ${json.error?.message || 'Transcription failed'}`);
   return (json.text || '').trim();
 }
 
+async function transcribeWithGemini(key, model, audioBase64, mimeType, language, fetchImpl = fetch) {
+  const useModel = model || 'gemini-2.5-flash';
+  const langRule = !language || language === 'auto'
+    ? 'Automatically detect the exact language the speaker is speaking (English, Urdu, Hindi, Arabic, Punjabi, etc.) and transcribe verbatim in THAT SAME spoken language and natural script — NEVER translate into English or any other language. Keep English technical/code terms accurate as spoken (e.g. Expo Go, terminal, QR code, React, GitHub, MCP, API).'
+    : language === 'ur-Latn'
+    ? 'Write Urdu/Hindi words in Roman Urdu (Latin alphabet) and keep English/tech words as spoken (e.g. "expo go mein run karo", "terminal mein link do").'
+    : language === 'ur-PK' || language === 'ur'
+      ? 'Write in natural Urdu script (اردو), keeping English technical terms accurate.'
+      : language === 'hi-IN' || language === 'hi'
+        ? 'Write in natural Hindi Devanagari script, keeping English technical terms accurate.'
+        : `Transcribe verbatim in the spoken language (${language}), without translating into a different language.`;
+  const json = await callJson(fetchImpl, {
+    url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(useModel)}:generateContent?key=${encodeURIComponent(key || '')}`,
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      contents: [{
+        role: 'user',
+        parts: [
+          {
+            text: 'You are a speech-to-text transcriber. Listen carefully to the audio and transcribe EXACTLY what the speaker said word-for-word. '
+              + langRule
+              + ' Rules: (1) NEVER answer the speaker or add explanations. (2) NEVER translate into another language. (3) Keep developer terms accurate (Expo Go, terminal, QR code, React, GitHub, MCP, API). (4) Return ONLY the plain transcript text with no quotes. If there is only silence/noise, reply with: EMPTY',
+          },
+          {
+            inlineData: {
+              mimeType: mimeType || 'audio/wav',
+              data: audioBase64,
+            },
+          },
+        ],
+      }],
+      generationConfig: { temperature: 0 },
+    },
+  }, 45000);
+  const parts = json.candidates?.[0]?.content?.parts || [];
+  const text = parts.map((p) => p.text || '').join('').trim().replace(/^["']+|["']+$/g, '').trim();
+  if (!text || /^empty$/i.test(text)) return '';
+  return text;
+}
+
 module.exports = {
   OPENAI_COMPATIBLE, WHISPER_ENDPOINTS, baseUrl, kind,
   modelsRequest, parseModels, chatRequest, parseChat,
-  fetchModels, chat, chatWithTools, supportsTools, transcribeWithKey,
+  fetchModels, chat, chatWithTools, supportsTools, transcribeWithKey, transcribeWithGemini,
+  sanitizeGeminiSchema, geminiParameters, sanitizeToolSchema,
 };

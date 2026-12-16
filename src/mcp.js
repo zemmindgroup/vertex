@@ -15,10 +15,35 @@
 const { spawn } = require('child_process');
 const http = require('http');
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
 
 const PROTOCOL_VERSION = '2025-03-26';
 const CLIENT_INFO = { name: 'Vertex', version: '0.1.0' };
+const GITHUB_MCP_CLIENT_ID = process.env.VERTEX_GITHUB_CLIENT_ID || 'Ov23liiaKQ6o90Zkl9PY';
+const GITHUB_PERMISSIONS_URL = `https://github.com/settings/connections/applications/${GITHUB_MCP_CLIENT_ID}`;
+
+/* Verified free / zero-manual-API-key MCP plugins (built-in, local npx, or browser OAuth). */
+const FREE_MCP_IDS = [
+  'github',
+  'fetch',
+  'filesystem',
+  'memory',
+  'sequentialthinking',
+  'chromedevtools',
+  'puppeteer',
+  'notion',
+  'linear',
+  'figma',
+  'supabase',
+  'vercel',
+  'cloudflare',
+  'sentry',
+  'netlify',
+  'atlassian',
+  'canva',
+  'stripe',
+];
 
 /* ------------------------------------------------------------------ */
 /* Catalog: design extension id -> real server definition.
@@ -89,6 +114,8 @@ const REMOTE = {
 function catalogEntry(id, ctx) {
   const project = ctx.projectPath || ctx.homeDir || '.';
   switch (id) {
+    case 'github':
+      return { kind: 'github-oauth' };
     case 'filesystem':
       return { kind: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', project] };
     case 'memory':
@@ -289,6 +316,7 @@ function b64url(buf) {
 class HttpClient {
   constructor(def, opts) {
     this.url = def.url;
+    this.headers = def.headers || {};
     this.store = opts.store;
     this.id = opts.id;
     this.openExternal = opts.openExternal;
@@ -303,18 +331,61 @@ class HttpClient {
     if (this.store) this.store.saveMcp(this.id, { secret: { oauth: this.oauth } });
   }
 
+  async tryRefreshToken() {
+    if (!this.oauth || !this.oauth.refreshToken || !this.oauth.tokenEndpoint || !this.oauth.clientId) {
+      return false;
+    }
+    try {
+      const res = await this.fetchImpl(this.oauth.tokenEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: this.oauth.refreshToken,
+          client_id: this.oauth.clientId,
+          resource: this.url,
+        }).toString(),
+      });
+      const tokens = await res.json().catch(() => ({}));
+      if (!res.ok || !tokens.access_token) return false;
+      this.oauth = {
+        ...this.oauth,
+        accessToken: tokens.access_token,
+        refreshToken: tokens.refresh_token || this.oauth.refreshToken,
+        expiresAt: tokens.expires_in ? Date.now() + tokens.expires_in * 1000 : this.oauth.expiresAt,
+      };
+      this.saveOauth();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async rawRequest(body, timeoutMs = 60000) {
+    if (this.oauth && this.oauth.expiresAt && Date.now() > this.oauth.expiresAt - 60000) {
+      await this.tryRefreshToken();
+    }
     const headers = {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
       'MCP-Protocol-Version': PROTOCOL_VERSION,
+      ...this.headers,
     };
     if (this.sessionId) headers['Mcp-Session-Id'] = this.sessionId;
     if (this.oauth && this.oauth.accessToken) headers.Authorization = `Bearer ${this.oauth.accessToken}`;
-    const res = await this.fetchImpl(this.url, {
-      method: 'POST', headers, body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    let res;
+    try {
+      res = await this.fetchImpl(this.url, {
+        method: 'POST', headers, body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      const msg = String(e && e.message || e);
+      if (/fetch failed|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ETIMEDOUT/i.test(msg)) {
+        throw new Error('No internet connection — MCP server tak pohanch nahi ho saki. Internet check karein.');
+      }
+      throw e;
+    }
     const sid = res.headers.get && res.headers.get('mcp-session-id');
     if (sid) this.sessionId = sid;
     return res;
@@ -324,8 +395,14 @@ class HttpClient {
     const id = this.nextId++;
     let res = await this.rawRequest({ jsonrpc: '2.0', id, method, params: params || {} }, timeoutMs);
     if (res.status === 401) {
-      await this.authorize(res);
-      res = await this.rawRequest({ jsonrpc: '2.0', id, method, params: params || {} }, timeoutMs);
+      const refreshed = await this.tryRefreshToken();
+      if (refreshed) {
+        res = await this.rawRequest({ jsonrpc: '2.0', id, method, params: params || {} }, timeoutMs);
+      }
+      if (res.status === 401) {
+        await this.authorize(res);
+        res = await this.rawRequest({ jsonrpc: '2.0', id, method, params: params || {} }, timeoutMs);
+      }
     }
     if (res.status === 401 || res.status === 403) {
       throw new Error('This MCP server refused authorization. It may need a pre-registered OAuth client or an API key — Vertex could not connect it automatically.');
@@ -543,12 +620,368 @@ async function builtinCall(name, args) {
   return { content: [{ type: 'text', text: `HTTP ${res.status} ${url}\n\n${clean}` }], isError: !res.ok };
 }
 
+/* --------------------- built-in free GitHub OAuth MCP --------------------- */
+const GITHUB_TOOLS = [
+  {
+    name: 'list_repos',
+    description: 'List the authenticated GitHub user\'s repositories (public & private).',
+    inputSchema: { type: 'object', properties: { limit: { type: 'number', description: 'Max repos to return (default 20)' } } },
+  },
+  {
+    name: 'create_repo',
+    description: 'Create a new GitHub repository.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Repository name' },
+        description: { type: 'string', description: 'Short description' },
+        private: { type: 'boolean', description: 'True for private repo (default false)' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'list_repo_files',
+    description: 'List files and directories inside a GitHub repository path.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string', description: 'Repository owner username or org' },
+        repo: { type: 'string', description: 'Repository name' },
+        path: { type: 'string', description: 'Optional path inside repo (default root)' },
+        branch: { type: 'string', description: 'Optional branch name' },
+      },
+      required: ['owner', 'repo'],
+    },
+  },
+  {
+    name: 'get_file_contents',
+    description: 'Read a file from a GitHub repository.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' }, repo: { type: 'string' },
+        path: { type: 'string' }, branch: { type: 'string' },
+      },
+      required: ['owner', 'repo', 'path'],
+    },
+  },
+  {
+    name: 'create_or_update_file',
+    description: 'Create, update, or upload a file to a GitHub repository. Provide text `content`, OR `localPath` (relative to connected project folder) to upload any local file/image directly to GitHub.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' }, repo: { type: 'string' },
+        path: { type: 'string', description: 'Target file path in GitHub repo' },
+        message: { type: 'string', description: 'Commit message' },
+        content: { type: 'string', description: 'Text content to write' },
+        localPath: { type: 'string', description: 'Optional local project file path to upload directly' },
+        branch: { type: 'string', description: 'Optional branch name' },
+      },
+      required: ['owner', 'repo', 'path'],
+    },
+  },
+  {
+    name: 'delete_repo_file',
+    description: 'Delete a file from a GitHub repository.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' }, repo: { type: 'string' },
+        path: { type: 'string' }, message: { type: 'string' }, branch: { type: 'string' },
+      },
+      required: ['owner', 'repo', 'path'],
+    },
+  },
+  {
+    name: 'list_issues',
+    description: 'List open or closed issues in a GitHub repository.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' }, repo: { type: 'string' },
+        state: { type: 'string', enum: ['open', 'closed', 'all'] },
+      },
+      required: ['owner', 'repo'],
+    },
+  },
+  {
+    name: 'create_issue',
+    description: 'Create a new issue in a GitHub repository.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' }, repo: { type: 'string' },
+        title: { type: 'string' }, body: { type: 'string' },
+      },
+      required: ['owner', 'repo', 'title'],
+    },
+  },
+  {
+    name: 'list_pull_requests',
+    description: 'List pull requests in a GitHub repository.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' }, repo: { type: 'string' },
+        state: { type: 'string', enum: ['open', 'closed', 'all'] },
+      },
+      required: ['owner', 'repo'],
+    },
+  },
+  {
+    name: 'search_code',
+    description: 'Search code on GitHub (e.g. "repo:owner/name query").',
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string' } },
+      required: ['query'],
+    },
+  },
+];
+
+class GitHubMcpClient {
+  constructor({ store, openExternal, onDeviceCode, getProjectPath, fetchImpl }) {
+    this.store = store;
+    this.openExternal = openExternal;
+    this.onDeviceCode = onDeviceCode;
+    this.getProjectPath = getProjectPath;
+    this.fetchImpl = fetchImpl || fetch;
+    const saved = store ? store.getMcpSecret('github') : null;
+    this.token = (saved && saved.githubToken) || '';
+    this.login = (saved && saved.login) || '';
+  }
+
+  async api(endpoint, opts = {}) {
+    const url = endpoint.startsWith('http') ? endpoint : `https://api.github.com${endpoint}`;
+    let res;
+    try {
+      res = await this.fetchImpl(url, {
+        method: opts.method || 'GET',
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'Vertex/0.1.0',
+          ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+        signal: AbortSignal.timeout(45000),
+      });
+    } catch (e) {
+      throw new Error('No internet connection — GitHub se connect nahi ho saka. Apna internet check karein.');
+    }
+    const json = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      throw new Error(`GitHub authorization expire ho gayi hai. Settings > MCP Servers mein GitHub ko reconnect karein ya permission verify karein: ${GITHUB_PERMISSIONS_URL}`);
+    }
+    if (res.status === 403 || res.status === 404) {
+      const detail = json.message || res.statusText;
+      throw new Error(`GitHub permission required (${res.status}: ${detail}). Repository / organization access dene ke liye is official GitHub link par click karein: ${GITHUB_PERMISSIONS_URL}`);
+    }
+    if (!res.ok) {
+      throw new Error(`GitHub API error ${res.status}: ${json.message || res.statusText}`);
+    }
+    return json;
+  }
+
+  async initialize(opts = {}) {
+    if (this.token) {
+      try {
+        const me = await this.api('/user');
+        this.login = me.login || this.login;
+        return { login: this.login };
+      } catch (e) {
+        if (opts.preserveOnFail) throw e;
+        // Token revoked: re-authorize via browser Device Flow.
+        this.token = '';
+      }
+    }
+    if (opts.preserveOnFail) {
+      throw new Error('GitHub token missing — click Connect to sign in.');
+    }
+    let startRes;
+    try {
+      startRes = await this.fetchImpl('https://github.com/login/device/code', {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_id: GITHUB_MCP_CLIENT_ID, scope: 'repo read:user user:email' }),
+      });
+    } catch {
+      throw new Error('No internet connection — GitHub login start nahi ho saka.');
+    }
+    const start = await startRes.json().catch(() => ({}));
+    if (!startRes.ok || !start.device_code) {
+      throw new Error('GitHub OAuth start nahi ho saka. Dobara try karein.');
+    }
+    const verificationUri = start.verification_uri || 'https://github.com/login/device';
+    if (this.onDeviceCode) {
+      try { this.onDeviceCode({ id: 'github', userCode: start.user_code, verificationUri }); } catch { /* noop */ }
+    }
+    if (this.openExternal) this.openExternal(verificationUri);
+    const interval = Math.max(5, start.interval || 5);
+    const expiresAt = Date.now() + Math.min(300, start.expires_in || 300) * 1000;
+    while (Date.now() < expiresAt) {
+      await new Promise((r) => setTimeout(r, interval * 1000));
+      const pollRes = await this.fetchImpl('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id: GITHUB_MCP_CLIENT_ID,
+          device_code: start.device_code,
+          grant_type: 'urn:ietf:params:oauth:grant-type:device-code',
+        }),
+      });
+      const data = await pollRes.json().catch(() => ({}));
+      if (data.access_token) {
+        this.token = data.access_token;
+        const me = await this.api('/user');
+        this.login = me.login || '';
+        if (this.store) {
+          this.store.saveMcp('github', { secret: { githubToken: this.token, login: this.login } });
+        }
+        return { login: this.login };
+      }
+      if (data.error && data.error !== 'authorization_pending' && data.error !== 'slow_down') {
+        throw new Error('GitHub authorization cancelled or failed: ' + data.error);
+      }
+    }
+    throw new Error('GitHub authorization timed out — dobara Connect dabayein.');
+  }
+
+  async listTools() { return GITHUB_TOOLS; }
+
+  async callTool(name, args = {}) {
+    const textRes = (t) => ({ content: [{ type: 'text', text: t }], isError: false });
+    const encPath = (p) => String(p || '').replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
+    switch (name) {
+      case 'list_repos': {
+        const limit = Math.min(50, Math.max(1, Number(args.limit) || 20));
+        const repos = await this.api(`/user/repos?sort=updated&per_page=${limit}`);
+        const lines = repos.map((r) => `${r.full_name} (${r.private ? 'private' : 'public'}) — ${r.html_url}${r.description ? ' · ' + r.description : ''}`);
+        return textRes(lines.length ? `Signed in as @${this.login}\n` + lines.join('\n') : 'No repositories found.');
+      }
+      case 'create_repo': {
+        const r = await this.api('/user/repos', {
+          method: 'POST',
+          body: { name: args.name, description: args.description || '', private: !!args.private, auto_init: true },
+        });
+        return textRes(`Created repository ${r.full_name}: ${r.html_url}`);
+      }
+      case 'list_repo_files': {
+        const p = args.path ? '/' + encPath(args.path) : '';
+        const q = args.branch ? `?ref=${encodeURIComponent(args.branch)}` : '';
+        const items = await this.api(`/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}/contents${p}${q}`);
+        const list = Array.isArray(items) ? items : [items];
+        return textRes(list.map((it) => `${it.type === 'dir' ? '[dir]' : '[file]'} ${it.path} (${it.size || 0}B)`).join('\n'));
+      }
+      case 'get_file_contents': {
+        const q = args.branch ? `?ref=${encodeURIComponent(args.branch)}` : '';
+        const item = await this.api(`/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}/contents/${encPath(args.path)}${q}`);
+        const decoded = item.content ? Buffer.from(String(item.content).replace(/\n/g, ''), 'base64').toString('utf8') : '';
+        return textRes(`File: ${item.path} (sha: ${item.sha})\nURL: ${item.html_url}\n\n${decoded.slice(0, 28000)}`);
+      }
+      case 'create_or_update_file': {
+        let base64Content;
+        if (args.localPath) {
+          const root = this.getProjectPath ? this.getProjectPath() : null;
+          if (!root) throw new Error('Open a project folder first to upload a local file.');
+          const full = path.resolve(root, String(args.localPath));
+          const rel = path.relative(path.resolve(root), full);
+          if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('localPath must be inside the connected project folder.');
+          base64Content = fs.readFileSync(full).toString('base64');
+        } else {
+          base64Content = Buffer.from(String(args.content == null ? '' : args.content), 'utf8').toString('base64');
+        }
+        let sha;
+        try {
+          const q = args.branch ? `?ref=${encodeURIComponent(args.branch)}` : '';
+          const existing = await this.api(`/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}/contents/${encPath(args.path)}${q}`);
+          if (existing && existing.sha) sha = existing.sha;
+        } catch { /* new file */ }
+        const put = await this.api(`/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}/contents/${encPath(args.path)}`, {
+          method: 'PUT',
+          body: {
+            message: args.message || (sha ? `Update ${args.path}` : `Add ${args.path}`),
+            content: base64Content,
+            ...(sha ? { sha } : {}),
+            ...(args.branch ? { branch: args.branch } : {}),
+          },
+        });
+        return textRes(`${sha ? 'Updated' : 'Uploaded'} ${args.path} in ${args.owner}/${args.repo}\nURL: ${put.content && put.content.html_url ? put.content.html_url : ''}`);
+      }
+      case 'delete_repo_file': {
+        const q = args.branch ? `?ref=${encodeURIComponent(args.branch)}` : '';
+        const existing = await this.api(`/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}/contents/${encPath(args.path)}${q}`);
+        await this.api(`/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}/contents/${encPath(args.path)}`, {
+          method: 'DELETE',
+          body: {
+            message: args.message || `Delete ${args.path}`,
+            sha: existing.sha,
+            ...(args.branch ? { branch: args.branch } : {}),
+          },
+        });
+        return textRes(`Deleted ${args.path} from ${args.owner}/${args.repo}.`);
+      }
+      case 'list_issues': {
+        const st = args.state || 'open';
+        const items = await this.api(`/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}/issues?state=${encodeURIComponent(st)}&per_page=25`);
+        const onlyIssues = items.filter((i) => !i.pull_request);
+        return textRes(onlyIssues.length ? onlyIssues.map((i) => `#${i.number} [${i.state}] ${i.title} — ${i.html_url}`).join('\n') : 'No issues found.');
+      }
+      case 'create_issue': {
+        const it = await this.api(`/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}/issues`, {
+          method: 'POST',
+          body: { title: args.title, body: args.body || '' },
+        });
+        return textRes(`Created issue #${it.number}: ${it.html_url}`);
+      }
+      case 'list_pull_requests': {
+        const st = args.state || 'open';
+        const prs = await this.api(`/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}/pulls?state=${encodeURIComponent(st)}&per_page=25`);
+        return textRes(prs.length ? prs.map((p) => `#${p.number} [${p.state}] ${p.title} (${p.head && p.head.ref} -> ${p.base && p.base.ref}) — ${p.html_url}`).join('\n') : 'No pull requests found.');
+      }
+      case 'search_code': {
+        const r = await this.api(`/search/code?q=${encodeURIComponent(args.query)}&per_page=15`);
+        const items = r.items || [];
+        return textRes(items.length ? items.map((it) => `${it.repository && it.repository.full_name}: ${it.path} — ${it.html_url}`).join('\n') : 'No code matches found.');
+      }
+      default:
+        return { content: [{ type: 'text', text: 'Unknown GitHub tool: ' + name }], isError: true };
+    }
+  }
+
+  close() {}
+}
+
 /* ----------------------------- manager ----------------------------- */
+function parseCustomEnv(envText) {
+  const out = {};
+  if (!envText) return out;
+  for (const part of String(envText).split(/[\r\n,]+/)) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k) out[k] = v;
+    }
+  }
+  return out;
+}
+
 function createMcpManager(opts) {
   const store = opts.store;
   const openExternal = opts.openExternal;
+  const onDeviceCode = opts.onDeviceCode;
+  const onStatusChanged = opts.onStatusChanged;
   const clients = new Map(); // id -> {client, tools, def}
   const connecting = new Map();
+
+  function emitStatus() {
+    if (onStatusChanged) {
+      try { onStatusChanged(status()); } catch { /* noop */ }
+    }
+  }
 
   function ctx() {
     return {
@@ -561,10 +994,21 @@ function createMcpManager(opts) {
   function definitionFor(id) {
     const rec = store.getMcpRecord(id);
     if (rec.custom) {
-      if (rec.custom.type === 'remote') return { kind: 'http', url: rec.custom.url };
+      const savedSecret = store.getMcpSecret(id);
+      const rawEnv = (savedSecret && savedSecret.value) || rec.custom.env || '';
+      if (rec.custom.type === 'remote') {
+        const headers = {};
+        if (rawEnv) {
+          const kv = parseCustomEnv(rawEnv);
+          if (kv.Authorization || kv.AUTHORIZATION) headers.Authorization = kv.Authorization || kv.AUTHORIZATION;
+          else if (kv.API_KEY || kv.TOKEN) headers.Authorization = `Bearer ${kv.API_KEY || kv.TOKEN}`;
+          else if (!rawEnv.includes('=')) headers.Authorization = `Bearer ${rawEnv.trim()}`;
+        }
+        return { kind: 'http', url: rec.custom.url, headers };
+      }
       const parts = String(rec.custom.command || '').trim().split(/\s+/).filter(Boolean);
       if (!parts.length) return null;
-      return { kind: 'stdio', command: parts[0], args: parts.slice(1) };
+      return { kind: 'stdio', command: parts[0], args: parts.slice(1), env: parseCustomEnv(rawEnv) };
     }
     return catalogEntry(id, ctx());
   }
@@ -592,6 +1036,13 @@ function createMcpManager(opts) {
       if (def.kind === 'builtin') {
         client = { builtin: true, close() {} };
         tools = BUILTIN_TOOLS;
+      } else if (def.kind === 'github-oauth') {
+        client = new GitHubMcpClient({
+          store, openExternal, onDeviceCode,
+          getProjectPath: () => store.getProjectPath(),
+        });
+        await client.initialize({ preserveOnFail: !!connectOpts.preserveOnFail });
+        tools = await client.listTools();
       } else if (def.kind === 'stdio') {
         client = new StdioClient(def, secretValue);
         try {
@@ -613,15 +1064,22 @@ function createMcpManager(opts) {
         tools: tools.map((t) => t.name),
         lastError: '',
       };
-      if (def.secret && secretValue) patch.secret = { value: secretValue };
+      if ((def.secret || (store.getMcpRecord(id).custom)) && secretValue) patch.secret = { value: secretValue };
       store.saveMcp(id, patch);
+      emitStatus();
       return { ok: true, toolCount: tools.length, tools: tools.map((t) => t.name) };
     })();
     connecting.set(id, run);
     try {
       return await run;
     } catch (e) {
-      store.saveMcp(id, { connected: false, lastError: String(e.message || e) });
+      // Never permanently disconnect an already-connected MCP on transient offline startup!
+      if (connectOpts.preserveOnFail) {
+        store.saveMcp(id, { lastError: String(e.message || e) });
+      } else {
+        store.saveMcp(id, { connected: false, lastError: String(e.message || e) });
+      }
+      emitStatus();
       throw e;
     } finally {
       connecting.delete(id);
@@ -631,7 +1089,8 @@ function createMcpManager(opts) {
   function disconnect(id) {
     const entry = clients.get(id);
     if (entry) { try { entry.client.close(); } catch { /* noop */ } clients.delete(id); }
-    store.saveMcp(id, { connected: false, tools: [] });
+    store.saveMcp(id, { connected: false, tools: [], secret: null });
+    emitStatus();
     return { ok: true };
   }
 
@@ -645,19 +1104,21 @@ function createMcpManager(opts) {
     const records = store.getMcpRecords();
     for (const id of Object.keys(records)) {
       const live = clients.get(id);
+      const persistedConnected = !!records[id].connected;
       out[id] = {
-        connected: !!live,
+        connected: !!live || persistedConnected,
+        live: !!live,
         connecting: connecting.has(id),
         enabled: records[id].enabled !== false,
-        tools: live ? live.tools.map((t) => t.name) : [],
-        toolCount: live ? live.tools.length : 0,
+        tools: live ? live.tools.map((t) => t.name) : (records[id].tools || []),
+        toolCount: live ? live.tools.length : (records[id].tools || []).length,
         hasSecret: !!records[id].secretEnc,
         custom: records[id].custom || null,
         lastError: records[id].lastError || '',
       };
     }
     for (const [id, entry] of clients) {
-      if (!out[id]) out[id] = { connected: true, connecting: false, enabled: true, tools: entry.tools.map((t) => t.name), toolCount: entry.tools.length };
+      if (!out[id]) out[id] = { connected: true, live: true, connecting: false, enabled: true, tools: entry.tools.map((t) => t.name), toolCount: entry.tools.length };
     }
     return out;
   }
@@ -682,7 +1143,17 @@ function createMcpManager(opts) {
   }
 
   async function callTool(namespacedName, args) {
-    const tool = allTools().find((t) => t.name === namespacedName);
+    let tool = allTools().find((t) => t.name === namespacedName);
+    if (!tool) {
+      // If a persisted MCP wasn't awake yet (e.g., offline startup), reconnect transparently.
+      const records = store.getMcpRecords();
+      for (const id of Object.keys(records)) {
+        if (records[id].connected && !clients.has(id)) {
+          await connect(id, { preserveOnFail: true }).catch(() => {});
+        }
+      }
+      tool = allTools().find((t) => t.name === namespacedName);
+    }
     if (!tool) throw new Error('MCP tool is not connected: ' + namespacedName);
     const entry = clients.get(tool.serverId);
     let result;
@@ -695,17 +1166,24 @@ function createMcpManager(opts) {
     return { serverId: tool.serverId, toolName: tool.toolName, text: text || '(empty result)', isError: !!(result && result.isError) };
   }
 
-  /* On app start: reconnect what was connected before, verify with
-     tools/list. Failures are recorded, never shown as connected. */
+  /* On app start: reconnect what was connected before without wiping saved
+     connections if the computer starts offline. */
   async function reconnectAll() {
     const records = store.getMcpRecords();
     const ids = Object.keys(records).filter((id) => records[id].connected);
-    await Promise.allSettled(ids.map((id) => connect(id)));
+    await Promise.allSettled(ids.map((id) => connect(id, { preserveOnFail: true })));
+    emitStatus();
     return status();
   }
 
-  function addCustom(id, custom) {
-    store.saveMcp(id, { custom, connected: false, enabled: true, tools: [] });
+  function addCustom(id, custom, envText) {
+    store.saveMcp(id, {
+      custom,
+      connected: false,
+      enabled: true,
+      tools: [],
+      ...(envText ? { secret: { value: envText } } : {}),
+    });
   }
 
   /* Kill local servers on quit WITHOUT forgetting they were connected,
@@ -719,6 +1197,6 @@ function createMcpManager(opts) {
 }
 
 module.exports = {
-  createMcpManager, catalogEntry, parseSse, StdioClient, HttpClient,
-  PROTOCOL_VERSION, REMOTE,
+  createMcpManager, catalogEntry, parseSse, StdioClient, HttpClient, GitHubMcpClient,
+  PROTOCOL_VERSION, REMOTE, FREE_MCP_IDS, GITHUB_PERMISSIONS_URL,
 };

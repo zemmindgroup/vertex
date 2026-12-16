@@ -1,0 +1,170 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const P = require('../src/providers');
+const { BUILTIN_TOOLS, createBuiltinExecutor, resolveToolPermission, defaultToolPermissionsForPreset } = require('../src/agent-tools');
+
+const FORBIDDEN = ['$schema', '$ref', '$defs', 'definitions', 'additionalProperties',
+  'propertyNames', 'exclusiveMinimum', 'exclusiveMaximum', 'pattern', 'anyOf', 'oneOf', 'allOf'];
+function assertNoForbidden(node, where) {
+  if (!node || typeof node !== 'object') return;
+  for (const [k, v] of Object.entries(node)) {
+    assert.ok(!FORBIDDEN.includes(k), `forbidden key ${k} at ${where}`);
+    assertNoForbidden(v, where + '.' + k);
+  }
+}
+
+test('gemini schema sanitizer strips Notion-like JSON Schema keywords', () => {
+  const notionLike = {
+    $schema: 'http://json-schema.org/draft-07/schema#',
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      parent: { $ref: '#/$defs/parent' },
+      title: { type: ['string', 'null'], pattern: '^.+$', propertyNames: { maxLength: 3 } },
+      count: { type: 'integer', exclusiveMinimum: 0, exclusiveMaximum: 10 },
+      mode: { anyOf: [{ type: 'string', enum: ['a', 'b'] }, { type: 'null' }] },
+      blocks: { type: 'array', items: { $ref: '#/$defs/block' } },
+      meta: { allOf: [{ $ref: '#/$defs/meta' }, { type: 'object', properties: { extra: { type: 'boolean' } } }] },
+    },
+    required: ['parent', 'missing'],
+    $defs: {
+      parent: { type: 'object', additionalProperties: false, properties: { page_id: { type: 'string' } }, required: ['page_id'] },
+      block: { type: 'object', properties: { type: { type: 'string' }, text: { oneOf: [{ type: 'string' }, { type: 'number' }] } } },
+      meta: { type: 'object', properties: { id: { type: 'string' } } },
+    },
+  };
+  const out = P.geminiParameters(notionLike);
+  assertNoForbidden(out, 'root');
+  assert.equal(out.type, 'object');
+  assert.equal(out.properties.parent.properties.page_id.type, 'string');
+  assert.equal(out.properties.title.type, 'string');
+  assert.equal(out.properties.title.nullable, true);
+  assert.deepEqual(out.properties.mode.enum, ['a', 'b']);
+  assert.equal(out.properties.blocks.items.type, 'object');
+  assert.equal(out.properties.meta.properties.id.type, 'string');
+  assert.equal(out.properties.meta.properties.extra.type, 'boolean');
+  assert.deepEqual(out.required, ['parent']);
+});
+
+test('gemini parameters always a valid object schema', () => {
+  assert.deepEqual(P.geminiParameters(null), { type: 'object', properties: {} });
+  assert.deepEqual(P.geminiParameters({ type: 'string' }), { type: 'object', properties: {} });
+});
+
+test('builtin tools execute inside the project folder only', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-agent-'));
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'hello vertex\n');
+  fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1\n');
+  const ex = createBuiltinExecutor({ getRoot: () => dir, homeDir: dir, onOutput: () => {} });
+  assert.match((await ex.execute('read_file', { path: 'a.txt' })).text, /hello vertex/);
+  assert.equal((await ex.execute('read_file', { path: '.env' })).isError, true);
+  assert.equal((await ex.execute('read_file', { path: '../outside.txt' })).isError, true);
+  assert.match((await ex.execute('search_files', { query: 'vertex' })).text, /a\.txt:1/);
+  const w = await ex.execute('write_file', { path: 'sub/b.txt', content: 'one\ntwo\n' });
+  assert.equal(w.change.added, 2);
+  const e = await ex.execute('edit_file', { path: 'sub/b.txt', oldText: 'two', newText: 'three' });
+  assert.equal(e.change.path, 'sub/b.txt');
+  assert.equal(fs.readFileSync(path.join(dir, 'sub/b.txt'), 'utf8'), 'one\nthree\n');
+  const t = await ex.execute('run_terminal', { command: 'echo vertex-terminal-ok' });
+  assert.match(t.text, /vertex-terminal-ok/);
+  assert.ok(BUILTIN_TOOLS.every((tool) => tool.inputSchema && tool.description));
+});
+
+test('image extraction, find_files, copy/move, delete, and plan_tasks tools', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-img-'));
+  fs.mkdirSync(path.join(dir, 'assets'), { recursive: true });
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  fs.writeFileSync(path.join(dir, 'assets', 'logo.png'), pngBytes);
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'hello');
+  let capturedPlan = null;
+  const ex = createBuiltinExecutor({
+    getRoot: () => dir, homeDir: dir, onOutput: () => {},
+    onPlan: (tasks) => { capturedPlan = tasks; },
+  });
+  const found = await ex.execute('find_files', { imagesOnly: true });
+  assert.match(found.text, /assets\/logo\.png/);
+  assert.ok(!found.text.includes('notes.txt'));
+  const shown = await ex.execute('show_image', { path: 'assets/logo.png' });
+  assert.ok(shown.image && shown.image.dataUrl.startsWith('data:image/png;base64,'));
+  const readImg = await ex.execute('read_file', { path: 'assets/logo.png' });
+  assert.ok(readImg.image && readImg.image.path === 'assets/logo.png');
+  const copied = await ex.execute('copy_or_move_file', { from: 'assets/logo.png', to: 'out/logo-copy.png', mode: 'copy' });
+  assert.equal(fs.existsSync(path.join(dir, 'out', 'logo-copy.png')), true);
+  assert.ok(copied.image && copied.image.path === 'out/logo-copy.png');
+  const del = await ex.execute('delete_file', { path: 'out/logo-copy.png' });
+  assert.equal(fs.existsSync(path.join(dir, 'out', 'logo-copy.png')), false);
+  assert.match(del.text, /Deleted/);
+  const plan = await ex.execute('plan_tasks', { tasks: [{ title: 'Find logo', status: 'done' }, { title: 'Run Expo', status: 'in_progress' }] });
+  assert.equal(capturedPlan.length, 2);
+  assert.equal(plan.plan[1].status, 'in_progress');
+});
+
+test('resolveToolPermission respects Request Review, Default, Auto, Turbo presets and explicit overrides', () => {
+  const byName = (n) => BUILTIN_TOOLS.find((t) => t.name === n);
+  const mcpTool = { name: 'github__list_issues', serverId: 'github', toolName: 'list_issues', builtin: false };
+
+  // Turbo: acts without asking first
+  assert.equal(resolveToolPermission(byName('read_file'), { preset: 'Turbo' }), 'allow');
+  assert.equal(resolveToolPermission(byName('edit_file'), { preset: 'Turbo' }), 'allow');
+  assert.equal(resolveToolPermission(byName('run_terminal'), { preset: 'Turbo' }, { command: 'rm -rf tmp' }), 'allow');
+  assert.equal(resolveToolPermission(byName('delete_file'), { preset: 'Turbo' }), 'allow');
+  assert.equal(resolveToolPermission(byName('stop_terminal'), { preset: 'Turbo' }), 'allow');
+  assert.equal(resolveToolPermission(mcpTool, { preset: 'Turbo' }), 'allow');
+
+  // Auto: allows safe commands & edits, asks for destructive commands and file deletion
+  assert.equal(resolveToolPermission(byName('edit_file'), { preset: 'Auto' }), 'allow');
+  assert.equal(resolveToolPermission(byName('run_terminal'), { preset: 'Auto' }, { command: 'npx expo start' }), 'allow');
+  assert.equal(resolveToolPermission(byName('run_terminal'), { preset: 'Auto' }, { command: 'rm -rf dist' }), 'ask');
+  assert.equal(resolveToolPermission(byName('run_terminal'), { preset: 'Auto' }, { command: 'git push --force' }), 'ask');
+  assert.equal(resolveToolPermission(byName('delete_file'), { preset: 'Auto' }), 'ask');
+
+  // Default (and legacy Balanced): reads & stops auto-allow; edits, terminal, deletes, MCP ask
+  assert.equal(resolveToolPermission(byName('read_file'), { preset: 'Default' }), 'allow');
+  assert.equal(resolveToolPermission(byName('stop_terminal'), { preset: 'Default' }), 'allow');
+  assert.equal(resolveToolPermission(byName('edit_file'), { preset: 'Default' }), 'ask');
+  assert.equal(resolveToolPermission(byName('run_terminal'), { preset: 'Balanced' }), 'ask');
+  assert.equal(resolveToolPermission(byName('delete_file'), { preset: 'Default' }), 'ask');
+  assert.equal(resolveToolPermission(mcpTool, { preset: 'Default' }), 'ask');
+
+  // Request Review (and legacy Cautious): asks before every tool except internal plan_tasks
+  assert.equal(resolveToolPermission(byName('plan_tasks'), { preset: 'Request Review' }), 'allow');
+  assert.equal(resolveToolPermission(byName('read_file'), { preset: 'Request Review' }), 'ask');
+  assert.equal(resolveToolPermission(byName('run_terminal'), { preset: 'Cautious' }), 'ask');
+  assert.equal(resolveToolPermission(byName('stop_terminal'), { preset: 'Request Review' }), 'ask');
+
+  // Explicit Tool Permissions overrides win over preset defaults
+  assert.equal(resolveToolPermission(byName('delete_file'), { preset: 'Turbo', toolPermissions: { del: 'Deny' } }), 'deny');
+  assert.equal(resolveToolPermission(byName('run_terminal'), { preset: 'Default', toolPermissions: { term: 'Allow' } }), 'allow');
+  assert.deepEqual(defaultToolPermissionsForPreset('Turbo'), { read: 'Allow', edit: 'Allow', term: 'Allow', del: 'Allow' });
+});
+
+test('fetch_webpage extracts HTML details without needing a project, and read_file returns line-range metadata', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-web-'));
+  fs.writeFileSync(path.join(dir, 'sample.js'), 'line1\nline2\nline3\nline4\n');
+  const fakeFetch = async (url) => ({
+    ok: true,
+    url,
+    headers: { get: () => 'text/html; charset=utf-8' },
+    text: async () => '<html><head><title>Vertex Demo</title><meta name="description" content="AI workspace"></head><body><h1>Welcome</h1><p>Hello world</p><a href="/docs">Docs</a></body></html>',
+  });
+  // Works even when getRoot() returns null (No Project)
+  const exNoProj = createBuiltinExecutor({ getRoot: () => null, homeDir: dir, onOutput: () => {}, fetchImpl: fakeFetch });
+  const web = await exNoProj.execute('fetch_webpage', { url: 'https://example.com' });
+  assert.match(web.text, /Title: Vertex Demo/);
+  assert.match(web.text, /Description: AI workspace/);
+  assert.match(web.text, /H1: Welcome/);
+  assert.match(web.text, /Docs -> https:\/\/example\.com\/docs/);
+  assert.equal(web.meta.kind, 'web');
+  assert.equal(web.meta.host, 'example.com');
+
+  const exProj = createBuiltinExecutor({ getRoot: () => dir, homeDir: dir, onOutput: () => {} });
+  const slice = await exProj.execute('read_file', { path: 'sample.js', startLine: 2, endLine: 3 });
+  assert.equal(slice.text, 'line2\nline3');
+  assert.equal(slice.meta.startLine, 2);
+  assert.equal(slice.meta.endLine, 3);
+  assert.equal(slice.meta.verb, 'Analyzed');
+});

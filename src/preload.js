@@ -5,6 +5,8 @@ const { contextBridge, ipcRenderer } = require('electron');
    Raw API keys never come back to the renderer. */
 contextBridge.exposeInMainWorld('vertex', {
   isDesktop: true,
+  notify: (title, body, onlyWhenUnfocused) =>
+    ipcRenderer.invoke('notify:show', { title, body, onlyWhenUnfocused }),
   win: {
     minimize: () => ipcRenderer.invoke('win:minimize'),
     maximize: () => ipcRenderer.invoke('win:maximize'),
@@ -17,6 +19,7 @@ contextBridge.exposeInMainWorld('vertex', {
     setLogin: (value) => ipcRenderer.invoke('login:set', value),
   },
   auth: {
+    hasSavedSync: () => ipcRenderer.sendSync('login:hasSavedSync'),
     google: () => ipcRenderer.invoke('auth:google'),
     githubStart: () => ipcRenderer.invoke('auth:githubStart'),
     githubWait: () => ipcRenderer.invoke('auth:githubWait'),
@@ -29,18 +32,52 @@ contextBridge.exposeInMainWorld('vertex', {
     fetchModels: (id, baseUrl) => ipcRenderer.invoke('providers:fetchModels', { id, baseUrl }),
   },
   chat: {
-    send: (providerId, modelId, messages) =>
-      ipcRenderer.invoke('chat:send', { providerId, modelId, messages }),
+    send: (providerId, modelId, messages, requestId) =>
+      ipcRenderer.invoke('chat:send', { providerId, modelId, messages, requestId }),
+    cancel: (requestId) => ipcRenderer.invoke('chat:cancel', { requestId }),
+    generateTitle: (providerId, modelId, messages) =>
+      ipcRenderer.invoke('chat:generateTitle', { providerId, modelId, messages }),
     onStep: (fn) => ipcRenderer.on('chat:step', (_e, step) => fn(step)),
   },
+  chats: {
+    get: () => ipcRenderer.invoke('chats:get'),
+    saveProject: (p) => ipcRenderer.invoke('chats:saveProject', p),
+    deleteProject: (id) => ipcRenderer.invoke('chats:deleteProject', { id }),
+    createConversation: (c) => ipcRenderer.invoke('chats:createConversation', c),
+    renameConversation: (id, title, opts) =>
+      ipcRenderer.invoke('chats:renameConversation', { id, title, ...(opts || {}) }),
+    setPinned: (id, pinned) => ipcRenderer.invoke('chats:setPinned', { id, pinned }),
+    deleteConversation: (id) => ipcRenderer.invoke('chats:deleteConversation', { id }),
+    appendMessage: (id, message) => ipcRenderer.invoke('chats:appendMessage', { id, message }),
+    setMessageFeedback: (id, index, feedback) =>
+      ipcRenderer.invoke('chats:setMessageFeedback', { id, index, feedback }),
+  },
   project: {
+    setPath: (path) => ipcRenderer.invoke('project:setPath', { path }),
     openFolder: () => ipcRenderer.invoke('project:openFolder'),
     tree: () => ipcRenderer.invoke('project:tree'),
     readFile: (relPath) => ipcRenderer.invoke('project:readFile', { relPath }),
+    parseAttachment: (payload) => ipcRenderer.invoke('project:parseAttachment', payload),
+    revealFile: (relPath) => ipcRenderer.invoke('project:revealFile', { relPath }),
+    openInExplorer: (path) => ipcRenderer.invoke('project:openInExplorer', { path }),
+    revertChange: (change) => ipcRenderer.invoke('project:revertChange', change),
+  },
+  shell: {
+    openExternal: (url) => ipcRenderer.invoke('shell:openExternal', { url }),
+  },
+  clipboard: {
+    write: (text) => ipcRenderer.invoke('clipboard:write', { text }),
+    writeImage: (dataUrl) => ipcRenderer.invoke('clipboard:writeImage', { dataUrl }),
   },
   terminal: {
     run: (command, runId) => ipcRenderer.invoke('terminal:run', { command, runId }),
+    state: () => ipcRenderer.invoke('terminal:state'),
+    clearLog: () => ipcRenderer.invoke('terminal:clearLog'),
+    stopServer: () => ipcRenderer.invoke('terminal:stopServer'),
+    stopAll: () => ipcRenderer.invoke('terminal:stopAll'),
+    sendInput: (input) => ipcRenderer.invoke('terminal:sendInput', { input }),
     onChunk: (fn) => ipcRenderer.on('terminal:chunk', (_e, data) => fn(data)),
+    onEvent: (fn) => ipcRenderer.on('terminal:event', (_e, ev) => fn(ev)),
   },
   voice: {
     transcribe: (audioBase64, mimeType, language) =>
@@ -56,9 +93,13 @@ contextBridge.exposeInMainWorld('vertex', {
     status: () => ipcRenderer.invoke('mcp:status'),
     addCustom: (id, custom, secret) => ipcRenderer.invoke('mcp:addCustom', { id, custom, secret }),
     setEnabled: (id, enabled) => ipcRenderer.invoke('mcp:setEnabled', { id, enabled }),
+    reconnectAll: () => ipcRenderer.invoke('mcp:reconnectAll'),
+    connectCardResponse: (cardId, connected) =>
+      ipcRenderer.invoke('mcp:connectCardResponse', { cardId, connected }),
     approvalResponse: (requestId, approved) =>
       ipcRenderer.invoke('mcp:approvalResponse', { requestId, approved }),
     onApprovalRequest: (fn) => ipcRenderer.on('mcp:approvalRequest', (_e, req) => fn(req)),
     onStatusChanged: (fn) => ipcRenderer.on('mcp:statusChanged', (_e, status) => fn(status)),
+    onDeviceCode: (fn) => ipcRenderer.on('mcp:deviceCode', (_e, info) => fn(info)),
   },
 });

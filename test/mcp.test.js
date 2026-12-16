@@ -20,11 +20,29 @@ test('catalog: local servers map to real commands', () => {
   assert.equal(mongo.secret.env, 'MDB_MCP_CONNECTION_STRING');
 });
 
-test('catalog: remote servers map to real endpoints, unknown stays null', () => {
-  assert.equal(M.catalogEntry('github', ctx).url, 'https://api.githubcopilot.com/mcp/');
+test('catalog: remote & free OAuth servers map to real endpoints, unknown stays null', () => {
+  assert.equal(M.catalogEntry('github', ctx).kind, 'github-oauth');
   assert.equal(M.catalogEntry('notion', ctx).kind, 'http');
   assert.equal(M.catalogEntry('stripe', ctx).url, 'https://mcp.stripe.com');
   assert.equal(M.catalogEntry('does-not-exist', ctx), null);
+  assert.ok(Array.isArray(M.FREE_MCP_IDS) && M.FREE_MCP_IDS.includes('github') && M.FREE_MCP_IDS.includes('fetch'));
+  assert.ok(!M.FREE_MCP_IDS.includes('mongodb') && !M.FREE_MCP_IDS.includes('brave'));
+  assert.match(M.GITHUB_PERMISSIONS_URL, /^https:\/\/github\.com\/settings\/connections\/applications\//);
+});
+
+test('manager: preserveOnFail keeps connected state on disk across offline reconnects', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-mcp-persist-'));
+  const store = createStore(dir, null);
+  store.saveMcp('custom_offline', {
+    connected: true,
+    tools: ['ping'],
+    custom: { name: 'Offline Test', type: 'Remote URL', cmd: 'http://127.0.0.1:1/unreachable-mcp' },
+  });
+  const mgr = M.createMcpManager({ store, openExternal: () => {}, homeDir: dir, dataDir: dir });
+  await mgr.reconnectAll();
+  assert.equal(store.getMcpPublic().custom_offline.connected, true);
+  assert.equal(mgr.status().custom_offline.connected, true);
+  assert.equal(mgr.status().custom_offline.live, false);
 });
 
 test('SSE parsing extracts JSON-RPC messages', () => {

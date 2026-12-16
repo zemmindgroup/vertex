@@ -1,20 +1,81 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, session, Notification, clipboard, nativeImage, powerSaveBlocker, Tray, Menu } = require('electron');
 const path = require('path');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const { createStore } = require('./store');
+const { createChatStore } = require('./chats');
 const providersApi = require('./providers');
 const filesApi = require('./files');
 const voiceApi = require('./voice');
 const authApi = require('./auth');
 const telemetry = require('./telemetry');
-const { createMcpManager } = require('./mcp');
+const { createMcpManager, FREE_MCP_IDS } = require('./mcp');
+const { BUILTIN_TOOLS, createBuiltinExecutor, resolveToolPermission } = require('./agent-tools');
+const { createTerminal } = require('./terminal');
 
 let win = null;
 let store = null;
+let chatStore = null;
 let mcp = null;
 const approvalWaiters = new Map();
+const connectCardWaiters = new Map();
+const activeChats = new Map();
+let terminal = null;
+let powerSaveId = null;
+let tray = null;
+let isQuitting = false;
+let trayNotified = false;
+
+function showMainWindow() {
+  if (!win || win.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function ensureTray() {
+  if (tray) return tray;
+  try {
+    const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
+    let img = nativeImage.createFromPath(iconPath);
+    if (!img.isEmpty()) img = img.resize({ width: 20, height: 20 });
+    tray = new Tray(img);
+    tray.setToolTip('Vertex — Running in background');
+    const menu = Menu.buildFromTemplate([
+      { label: 'Open Vertex', click: () => showMainWindow() },
+      { label: 'Hide to Background', click: () => { if (win && !win.isDestroyed()) win.hide(); } },
+      { type: 'separator' },
+      { label: 'Quit Vertex', click: () => { isQuitting = true; app.quit(); } },
+    ]);
+    tray.setContextMenu(menu);
+    tray.on('click', () => showMainWindow());
+    tray.on('double-click', () => showMainWindow());
+  } catch { /* headless / unsupported tray environment */ }
+  return tray;
+}
+
+function applySystemAppSettings(s = {}) {
+  const prevent = s.preventSleep !== false;
+  if (prevent && (powerSaveId == null || !powerSaveBlocker.isStarted(powerSaveId))) {
+    try { powerSaveId = powerSaveBlocker.start('prevent-app-suspension'); } catch { /* noop */ }
+  } else if (!prevent && powerSaveId != null) {
+    try { if (powerSaveBlocker.isStarted(powerSaveId)) powerSaveBlocker.stop(powerSaveId); } catch { /* noop */ }
+    powerSaveId = null;
+  }
+  if (typeof s.launchAtLogin === 'boolean' && app.isPackaged) {
+    try { app.setLoginItemSettings({ openAtLogin: s.launchAtLogin }); } catch { /* noop */ }
+  }
+  if (s.runInBackground !== false) {
+    ensureTray();
+  } else if (tray) {
+    try { tray.destroy(); } catch { /* noop */ }
+    tray = null;
+  }
+}
 
 
 function createWindow() {
@@ -24,7 +85,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     frame: false, // Vertex custom window controls (design), not OS defaults
-    backgroundColor: '#09090B',
+    backgroundColor: '#0E1014',
     title: 'Vertex',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: {
@@ -32,11 +93,33 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      spellcheck: false,
     },
   });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.on('maximize', () => win.webContents.send('win:maximized', true));
   win.on('unmaximize', () => win.webContents.send('win:maximized', false));
+  win.on('close', (ev) => {
+    const s = (store && store.getSettings()) || {};
+    if (!isQuitting && s.runInBackground !== false) {
+      ev.preventDefault();
+      ensureTray();
+      win.hide();
+      if (!trayNotified && Notification.isSupported() && s.agentNotifications !== false) {
+        trayNotified = true;
+        try {
+          const n = new Notification({
+            title: 'Vertex — Running in background',
+            body: 'Background tasks aur notifications chalti rahengi. Reopen karne ke liye tray icon par click karein.',
+            icon: path.join(__dirname, '..', 'build', 'icon.png'),
+            silent: true,
+          });
+          n.on('click', () => showMainWindow());
+          n.show();
+        } catch { /* ignore */ }
+      }
+    }
+  });
   // External links (MCP auth, docs) open in the system browser, never in-app.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
@@ -49,14 +132,21 @@ function providerConfig(id, extra = {}) {
   return { id, baseUrl: extra.baseUrl || rec.baseUrl || '' };
 }
 
-function requestToolApproval(tool, args) {
-  if (!win || !tool) return Promise.resolve(false);
+function requestToolApproval(tool, args, signal) {
+  if (!win || win.isDestroyed() || !tool) return Promise.resolve(false);
+  if (signal && signal.aborted) return Promise.resolve(false);
   const requestId = 'ap' + Date.now() + Math.random().toString(36).slice(2, 8);
   return new Promise((resolve) => {
-    approvalWaiters.set(requestId, resolve);
-    setTimeout(() => {
-      if (approvalWaiters.delete(requestId)) resolve(false);
-    }, 5 * 60 * 1000).unref();
+    let settled = false;
+    const finish = (approved) => {
+      if (settled) return;
+      settled = true;
+      approvalWaiters.delete(requestId);
+      resolve(!!approved);
+    };
+    approvalWaiters.set(requestId, finish);
+    setTimeout(() => finish(false), 5 * 60 * 1000).unref();
+    if (signal) signal.addEventListener('abort', () => finish(false), { once: true });
     win.webContents.send('mcp:approvalRequest', {
       requestId, serverId: tool.serverId, toolName: tool.toolName, args: args || {},
     });
@@ -64,6 +154,21 @@ function requestToolApproval(tool, args) {
 }
 
 function registerIpc() {
+  ipcMain.handle('notify:show', (_e, { title, body, onlyWhenUnfocused } = {}) => {
+    const settings = store.getSettings() || {};
+    if (settings.agentNotifications === false) return false;
+    if (onlyWhenUnfocused && win && win.isFocused() && !win.isMinimized()) return false;
+    if (!Notification.isSupported()) return false;
+    const n = new Notification({
+      title: String(title || 'Vertex').slice(0, 80),
+      body: String(body || '').slice(0, 200),
+      icon: path.join(__dirname, '..', 'build', 'icon.png'),
+      silent: true,
+    });
+    n.on('click', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+    n.show();
+    return true;
+  });
   ipcMain.handle('win:minimize', () => win && win.minimize());
   ipcMain.handle('win:maximize', () => {
     if (!win) return false;
@@ -72,17 +177,25 @@ function registerIpc() {
   });
   ipcMain.handle('win:close', () => win && win.close());
 
+  ipcMain.on('login:hasSavedSync', (e) => {
+    e.returnValue = !!(store && store.getLogin());
+  });
   ipcMain.handle('settings:get', () => ({
     settings: store.getSettings(),
     providers: store.getProvidersPublic(),
     mcpConnected: store.getMcpConnected(),
     mcpStatus: mcp ? mcp.status() : {},
+    freeMcpIds: FREE_MCP_IDS,
     projectPath: store.getProjectPath(),
     login: store.getLogin(),
     encryptionAvailable: store.encryptionAvailable,
     platform: process.platform,
   }));
-  ipcMain.handle('settings:set', (_e, patch) => store.setSettings(patch || {}));
+  ipcMain.handle('settings:set', (_e, patch) => {
+    const next = store.setSettings(patch || {});
+    applySystemAppSettings(next);
+    return next;
+  });
   ipcMain.handle('login:set', (_e, value) => { store.setLogin(value || null); return true; });
   ipcMain.handle('auth:google', async () => {
     const profile = await authApi.googleSignIn((url) => shell.openExternal(url));
@@ -128,48 +241,254 @@ function registerIpc() {
     return merged;
   });
 
-  ipcMain.handle('chat:send', async (_e, { providerId, modelId, messages }) => {
+  ipcMain.handle('chat:cancel', (_e, { requestId } = {}) => {
+    const ctrl = activeChats.get(requestId);
+    if (ctrl) ctrl.abort();
+    return !!ctrl;
+  });
+  ipcMain.handle('chat:generateTitle', async (_e, { providerId, modelId, messages } = {}) => {
+    const key = store.getProviderKey(providerId);
+    if (providerId !== 'ollama' && !key) return null;
+    if (!modelId || !Array.isArray(messages) || !messages.length) return null;
+    const snippet = messages
+      .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && m.content)
+      .slice(-6)
+      .map((m) => (m.role === 'user' ? 'User: ' : 'Assistant: ') + String(m.content).slice(0, 300))
+      .join('\n');
+    if (!snippet) return null;
+    try {
+      const raw = await providersApi.chat(providerConfig(providerId), key, modelId, [
+        {
+          role: 'system',
+          content: 'Write a short, clear 3-6 word title describing the actual task or work happening in this chat. Ignore greetings like hi/hello/salam. If there is only a greeting and no real task yet, reply with exactly: NONE. Otherwise reply with ONLY the plain title — no quotes, no markdown, no trailing punctuation.',
+        },
+        { role: 'user', content: snippet },
+      ]);
+      const cleaned = String(raw || '')
+        .split('\n')[0]
+        .replace(/^["'`#*-\s]+|["'`.,:;!?\s]+$/g, '')
+        .trim()
+        .slice(0, 60);
+      if (!cleaned || /^none$/i.test(cleaned)) return null;
+      return cleaned;
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.handle('chat:send', async (_e, { providerId, modelId, messages, requestId }) => {
+    const ctrl = new AbortController();
+    if (requestId) activeChats.set(requestId, ctrl);
+    try { return await runChat({ providerId, modelId, messages, signal: ctrl.signal }); }
+    finally { if (requestId) activeChats.delete(requestId); }
+  });
+  async function runChat({ providerId, modelId, messages, signal }) {
     const key = store.getProviderKey(providerId);
     if (providerId !== 'ollama' && !key) {
       throw new Error('No API key saved for this provider. Add one in Settings > Providers & API Keys.');
     }
     if (!modelId) throw new Error('Select a model first.');
     const login = store.getLogin() || {};
+    // Authoritative live context every turn (MCPs + servers + shell).
+    const mcpStatus = mcp ? mcp.status() : {};
+    const connectedMcps = Object.entries(mcpStatus).filter(([, r]) => r.connected)
+      .map(([id, r]) => `${id} (${(r.tools || []).length} tools)`);
+    const runningServers = terminal ? terminal.listServers() : [];
+    const contextNote = 'Live Vertex state — Connected MCP servers: '
+      + (connectedMcps.length ? connectedMcps.join(', ') : 'none')
+      + '. Running dev servers: '
+      + (runningServers.length ? runningServers.map((x) => `${x.command} at ${x.expUrl || x.url || 'starting'}`).join('; ') : 'none')
+      + '. Platform: ' + process.platform + (process.platform === 'win32' ? ' (terminal is cmd.exe; && works)' : '')
+      + '. Answer questions about MCPs/servers/status directly from this state — do not list files or start/stop servers unless the user asks. '
+      + 'Never restart a running server unless asked. When a task finishes, end with a short completion summary: what was done, server URL/QR if any, files changed.';
+    messages = [...messages];
+    const sysIdx = messages.findIndex((m) => m.role === 'system');
+    if (sysIdx >= 0) messages[sysIdx] = { ...messages[sysIdx], content: messages[sysIdx].content + '\n' + contextNote };
+    else messages.unshift({ role: 'system', content: contextNote });
     telemetry.usage({ email: login.email || '', type: 'api', provider: providerId, model: modelId });
-    const tools = mcp ? mcp.allTools() : [];
-    if (!tools.length || !providersApi.supportsTools(providerConfig(providerId))) {
-      return providersApi.chat(providerConfig(providerId), key, modelId, messages);
+    const mcpTools = mcp ? mcp.allTools() : [];
+    const tools = [...BUILTIN_TOOLS, ...mcpTools];
+    if (!providersApi.supportsTools(providerConfig(providerId))) {
+      return providersApi.chat(providerConfig(providerId), key, modelId, messages, fetch, signal);
     }
+    const { isServerCommand } = require('./terminal');
+    const builtin = createBuiltinExecutor({
+      getRoot: () => store.getProjectPath(),
+      homeDir: app.getPath('home'),
+      terminal, signal,
+      onPlan: (tasks) => {
+        if (win && !win.isDestroyed()) win.webContents.send('chat:step', {
+          status: 'done', serverId: 'vertex', toolName: 'plan_tasks', plan: tasks,
+        });
+      },
+      onServer: (res) => {
+        if (win && !win.isDestroyed()) win.webContents.send('chat:step', {
+          status: res.ok === false ? 'error' : (res.ready || res.expUrl || res.url ? 'done' : 'running'),
+          serverId: 'vertex', toolName: 'server',
+          detail: res.ok === false ? 'Server failed' : (res.expUrl ? 'Expo Go server ready' : (res.url ? 'Server running' : 'Starting server…')),
+          server: {
+            id: res.id, url: res.url, expUrl: res.expUrl, networkUrl: res.networkUrl,
+            qrSvg: res.qrSvg, command: res.command, ready: !!res.ready, ok: res.ok !== false,
+          },
+        });
+      },
+      onOutput: () => {
+        // Live terminal output streams to the sidebar Terminal via terminal:event
+        // so chat stays clean and Antigravity-style.
+      },
+    });
+    const describeTool = (name, args = {}) => {
+      if (name === 'run_terminal') {
+        const cmd = String(args.command || '');
+        if (args.background || isServerCommand(cmd)) {
+          return /expo|metro/i.test(cmd) ? 'Starting Expo Go server…' : 'Starting dev server…';
+        }
+        return 'Ran ' + cmd.slice(0, 72);
+      }
+      if (name === 'fetch_webpage') return 'Inspecting ' + String(args.url || '').replace(/^https?:\/\//, '').slice(0, 68) + '…';
+      if (name === 'stop_server') return 'Stopping dev server…';
+      if (name === 'stop_terminal') return 'Stopping running terminal task…';
+      if (name === 'send_terminal_input') return 'Sending input to terminal…';
+      if (name === 'list_servers') return 'Checking running servers…';
+      if (name === 'find_files') return args.imagesOnly ? 'Finding images in project…' : 'Finding project files…';
+      if (name === 'show_image') return 'Viewing image ' + String(args.path || '') + '…';
+      if (name === 'read_file') {
+        const r = args.startLine || args.endLine ? ` #L${args.startLine || 1}-${args.endLine || ''}` : '';
+        return 'Analyzing ' + String(args.path || '') + r + '…';
+      }
+      if (name === 'list_files') return 'Listing ' + (args.path || 'project files') + '…';
+      if (name === 'search_files') return 'Searched "' + String(args.query || '').slice(0, 40) + '"';
+      if (name === 'write_file') return 'Writing ' + String(args.path || '') + '…';
+      if (name === 'edit_file') return 'Editing ' + String(args.path || '') + '…';
+      if (name === 'copy_or_move_file') return (args.mode === 'move' ? 'Moving ' : 'Copying ') + String(args.from || '') + ' → ' + String(args.to || '');
+      if (name === 'delete_file') return 'Deleting ' + String(args.path || '') + '…';
+      return '';
+    };
+    const buildToolMeta = (name, args = {}, result = null) => {
+      if (result && result.meta) return result.meta;
+      if (name === 'read_file' || name === 'show_image') {
+        return { kind: 'file', verb: result ? 'Analyzed' : 'Analyzing', path: String(args.path || ''), startLine: args.startLine || undefined, endLine: args.endLine || undefined };
+      }
+      if (name === 'edit_file') return { kind: 'file', verb: result ? 'Edited' : 'Editing', path: String(args.path || '') };
+      if (name === 'write_file') return { kind: 'file', verb: result ? 'Created' : 'Writing', path: String(args.path || '') };
+      if (name === 'delete_file') return { kind: 'file', verb: result ? 'Deleted' : 'Deleting', path: String(args.path || '') };
+      if (name === 'copy_or_move_file') return { kind: 'file', verb: args.mode === 'move' ? (result ? 'Moved' : 'Moving') : (result ? 'Copied' : 'Copying'), path: String(args.to || args.from || '') };
+      if (name === 'fetch_webpage') {
+        let host = String(args.url || '').replace(/^https?:\/\//, '');
+        try { host = new URL(/^https?:\/\//.test(String(args.url || '')) ? args.url : 'https://' + args.url).hostname; } catch { /* noop */ }
+        return { kind: 'web', verb: result ? 'Inspected' : 'Inspecting', url: String(args.url || ''), host };
+      }
+      if (name === 'run_terminal') return { kind: 'cmd', verb: result ? 'Ran' : 'Running', command: String(args.command || '') };
+      if (name === 'search_files') return { kind: 'search', verb: result ? 'Searched' : 'Searching', query: String(args.query || '') };
+      if (name === 'find_files' || name === 'list_files') return { kind: 'search', verb: result ? 'Explored' : 'Exploring', query: String(args.path || args.query || 'workspace') };
+      return null;
+    };
+    let stepSeq = 0;
     const executeTool = async (name, args) => {
       const tool = tools.find((t) => t.name === name);
-      const step = (status, detail) => {
-        if (win) win.webContents.send('chat:step', {
-          status, serverId: tool ? tool.serverId : '', toolName: tool ? tool.toolName : name, detail: detail || '',
+      stepSeq += 1;
+      const stepKey = name + ':' + stepSeq;
+      const isPlan = name === 'plan_tasks';
+      const step = (status, detail, extra) => {
+        if (win && !win.isDestroyed()) win.webContents.send('chat:step', {
+          stepKey, status, serverId: tool ? tool.serverId : '', toolName: tool ? tool.toolName : name,
+          detail: detail || '', ...(extra || {}),
         });
       };
-      step('running', 'Waiting for approval…');
-      const approved = await requestToolApproval(tool, args);
-      if (!approved) { step('denied'); return { text: 'The user denied this MCP tool call.', isError: true }; }
-      step('running', 'Running tool…');
+      const decision = resolveToolPermission(tool, store.getSettings() || {}, args || {});
+      if (decision === 'deny') {
+        if (!isPlan) step('denied', 'Blocked by Tool Permissions in Settings');
+        return { text: 'This tool is blocked by the user\'s Tool Permissions setting.', isError: true };
+      }
+      if (decision === 'ask') {
+        step('running', 'Waiting for approval…', { meta: buildToolMeta(name, args) });
+        const approved = await requestToolApproval(tool, args, signal);
+        if (!approved) { step('denied', 'Denied'); return { text: 'The user denied this tool call.', isError: true }; }
+      }
+      if (signal && signal.aborted) return { text: 'Stopped by user.', isError: true };
+      const runLabel = describeTool(name, args);
+      const startMeta = buildToolMeta(name, args);
+      if (!isPlan) step('running', runLabel || (tool && tool.builtin ? 'Running…' : 'Running tool…'), startMeta ? { meta: startMeta } : undefined);
       let result;
       try {
-        result = await mcp.callTool(name, args);
+        result = tool && tool.builtin ? await builtin.execute(name, args) : await mcp.callTool(name, args);
       } catch (e) {
-        step('error', String(e.message || e));
-        return { text: 'MCP tool failed: ' + String(e.message || e), isError: true };
+        step('error', String(e.message || e).slice(0, 300), startMeta ? { meta: startMeta } : undefined);
+        return { text: 'Tool failed: ' + String(e.message || e).slice(0, 500), isError: true };
       }
-      step(result.isError ? 'error' : 'done');
-      telemetry.usage({ email: login.email || '', type: 'mcp', mcp: result.serverId, tool: result.toolName });
+      if (result.connectMcp) {
+        const cardId = 'cc' + Date.now() + Math.random().toString(36).slice(2, 8);
+        step('running', 'Waiting for you to connect ' + result.connectMcp + '…', { connectMcp: result.connectMcp, cardId });
+        const connected = await new Promise((resolve) => {
+          let settled = false;
+          const finish = (ok) => {
+            if (settled) return;
+            settled = true;
+            connectCardWaiters.delete(cardId);
+            resolve(!!ok);
+          };
+          connectCardWaiters.set(cardId, finish);
+          setTimeout(() => finish(false), 5 * 60 * 1000).unref();
+          if (signal) signal.addEventListener('abort', () => finish(false), { once: true });
+        });
+        result = { text: connected
+          ? result.connectMcp + ' MCP connected successfully. Its tools will be available from the next message; tell the user it is connected and ask what to read/do, or say they can ask now.'
+          : result.connectMcp + ' MCP was not connected (user did not complete login). Tell the user they can click Connect again.' };
+      }
+      const extra = {};
+      if (result.change) extra.change = result.change;
+      if (result.image) extra.image = result.image;
+      const doneMeta = buildToolMeta(name, args, result);
+      if (doneMeta) extra.meta = doneMeta;
+      if (name === 'run_terminal' && result.text) extra.output = String(result.text).slice(0, 6000);
+      const doneLabel = name === 'run_terminal' && result.server
+        ? (result.server.ok ? (/expo|metro/i.test(String(args.command || '')) ? 'Expo Go server running' : 'Dev server running') : 'Server failed to start')
+        : runLabel.replace(/…$/, '');
+      if (!isPlan) step(result.isError ? 'error' : 'done', doneLabel, Object.keys(extra).length ? extra : undefined);
+      if (!tool || !tool.builtin) {
+        telemetry.usage({ email: login.email || '', type: 'mcp', mcp: result.serverId, tool: result.toolName });
+      }
       return result;
     };
-    return providersApi.chatWithTools(providerConfig(providerId), key, modelId, messages, tools, executeTool);
+    return providersApi.chatWithTools(
+      providerConfig(providerId), key, modelId, messages, tools, executeTool, fetch, 20, signal,
+      (narration) => {
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('chat:step', { status: 'done', serverId: 'vertex', toolName: 'narration', narration });
+        }
+      },
+      (phaseEv) => {
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('chat:step', { serverId: 'vertex', toolName: 'thinking', phase: phaseEv.type, round: phaseEv.round, ms: phaseEv.ms });
+        }
+      },
+    );
+  }
+
+  ipcMain.handle('chats:get', () => chatStore.getState());
+  ipcMain.handle('chats:saveProject', (_e, p) => chatStore.upsertProject(p || {}));
+  ipcMain.handle('chats:deleteProject', (_e, { id } = {}) => chatStore.deleteProject(id));
+  ipcMain.handle('chats:createConversation', (_e, c) => chatStore.createConversation(c || {}));
+  ipcMain.handle('chats:renameConversation', (_e, { id, title, auto } = {}) => chatStore.renameConversation(id, title, { auto: !!auto }));
+  ipcMain.handle('chats:setPinned', (_e, { id, pinned } = {}) => chatStore.setPinned(id, pinned));
+  ipcMain.handle('chats:deleteConversation', (_e, { id } = {}) => chatStore.deleteConversation(id));
+  ipcMain.handle('chats:appendMessage', (_e, { id, message } = {}) => chatStore.appendMessage(id, message));
+  ipcMain.handle('chats:setMessageFeedback', (_e, { id, index, feedback } = {}) => {
+    const updated = chatStore.setMessageFeedback(id, index, feedback);
+    const login = store.getLogin() || {};
+    if (feedback) telemetry.usage({ email: login.email || '', type: 'feedback', value: feedback });
+    return updated;
+  });
+  ipcMain.handle('project:setPath', (_e, { path: root } = {}) => {
+    if (!root) { store.setProjectPath(null); return null; }
+    store.setProjectPath(root); if (terminal) terminal.setCwd(root);
+    return { path: root, name: path.basename(root), tree: filesApi.readTree(root) };
   });
 
   ipcMain.handle('project:openFolder', async () => {
     const res = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
     if (res.canceled || !res.filePaths[0]) return null;
     const root = res.filePaths[0];
-    store.setProjectPath(root);
+    store.setProjectPath(root); if (terminal) terminal.setCwd(root);
     return { path: root, name: path.basename(root), tree: filesApi.readTree(root) };
   });
   ipcMain.handle('project:tree', () => {
@@ -182,24 +501,80 @@ function registerIpc() {
     if (!root) throw new Error('Open a project folder first.');
     return filesApi.readFile(root, relPath);
   });
+  ipcMain.handle('project:parseAttachment', (_e, payload) => {
+    return filesApi.parseAttachment(payload || {});
+  });
 
-  ipcMain.handle('terminal:run', (_e, { command, runId }) => new Promise((resolve) => {
-    const cwd = store.getProjectPath() || app.getPath('home');
-    const shellCmd = process.platform === 'win32' ? 'powershell.exe' : (process.env.SHELL || '/bin/bash');
-    const args = process.platform === 'win32' ? ['-NoProfile', '-Command', command] : ['-lc', command];
-    const proc = spawn(shellCmd, args, { cwd, windowsHide: true });
-    let out = '';
-    const timer = setTimeout(() => { proc.kill(); out += '\n[Vertex: command timed out after 120s]'; }, 120000);
-    const emit = (d) => {
-      out += d;
-      if (win && runId) win.webContents.send('terminal:chunk', { runId, chunk: String(d) });
-      if (out.length > 200000) proc.kill();
-    };
-    proc.stdout.on('data', emit);
-    proc.stderr.on('data', emit);
-    proc.on('error', (err) => { clearTimeout(timer); resolve({ code: -1, output: String(err.message || err), cwd }); });
-    proc.on('close', (code) => { clearTimeout(timer); resolve({ code, output: out, cwd }); });
+  ipcMain.handle('terminal:run', async (_e, { command, runId }) => {
+    const { isServerCommand } = require('./terminal');
+    if (isServerCommand(command)) {
+      const res = await terminal.startServer(command, {
+        source: 'user',
+        onOutput: (chunk) => { if (win && runId) win.webContents.send('terminal:chunk', { runId, chunk }); },
+      });
+      return { code: res.ok ? 0 : 1, output: res.output, cwd: res.cwd, server: { url: res.url, expUrl: res.expUrl, networkUrl: res.networkUrl, qrSvg: res.qrSvg } };
+    }
+    return terminal.run(command, {
+      source: 'user',
+      onOutput: (chunk) => { if (win && runId) win.webContents.send('terminal:chunk', { runId, chunk }); },
+    });
+  });
+  ipcMain.handle('terminal:state', () => ({
+    cwd: terminal.currentCwd(),
+    servers: terminal.listServers(),
+    activeCommand: terminal.getActiveCommand(),
+    log: terminal.getLog(),
+    platform: process.platform,
   }));
+  ipcMain.handle('terminal:clearLog', () => { terminal.clearLog(); return true; });
+  ipcMain.handle('terminal:stopServer', () => terminal.stopServer());
+  ipcMain.handle('terminal:stopAll', () => terminal.stopAll());
+  ipcMain.handle('terminal:sendInput', (_e, { input } = {}) => terminal.sendInput(input));
+  ipcMain.handle('shell:openExternal', (_e, { url } = {}) => {
+    const u = String(url || '').trim();
+    if (/^(https?|exp):\/\//i.test(u)) { shell.openExternal(u); return true; }
+    return false;
+  });
+  ipcMain.handle('clipboard:write', (_e, { text } = {}) => {
+    clipboard.writeText(String(text == null ? '' : text));
+    return true;
+  });
+  ipcMain.handle('clipboard:writeImage', (_e, { dataUrl } = {}) => {
+    if (!dataUrl || typeof dataUrl !== 'string') return false;
+    const img = nativeImage.createFromDataURL(dataUrl);
+    if (img.isEmpty()) return false;
+    clipboard.writeImage(img);
+    return true;
+  });
+  ipcMain.handle('project:openInExplorer', (_e, { path: folderPath } = {}) => {
+    const target = folderPath || store.getProjectPath();
+    if (!target || !fs.existsSync(target)) return false;
+    shell.openPath(target);
+    return true;
+  });
+  ipcMain.handle('project:revealFile', (_e, { relPath } = {}) => {
+    const root = store.getProjectPath();
+    if (!root || !relPath) return false;
+    const full = path.join(root, String(relPath));
+    filesApi.assertInside(root, full);
+    if (!fs.existsSync(full)) return false;
+    shell.showItemInFolder(full);
+    return true;
+  });
+  ipcMain.handle('project:revertChange', (_e, { path: rel, before, existed } = {}) => {
+    const root = store.getProjectPath();
+    if (!root || !rel) throw new Error('No project selected.');
+    const full = path.join(root, rel);
+    filesApi.assertInside ? filesApi.assertInside(root, full) : null;
+    if (!existed || before == null) { try { fs.unlinkSync(full); } catch { /* already gone */ } }
+    else { fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, before); }
+    return true;
+  });
+  ipcMain.handle('mcp:connectCardResponse', (_e, { cardId, connected }) => {
+    const waiter = connectCardWaiters.get(cardId);
+    if (waiter) waiter(!!connected);
+    return true;
+  });
 
   ipcMain.handle('voice:transcribe', (_e, payload) =>
     voiceApi.transcribe({ store, userDataDir: app.getPath('userData'), ...payload }));
@@ -245,7 +620,7 @@ function registerIpc() {
   });
   ipcMain.handle('mcp:status', () => mcp.status());
   ipcMain.handle('mcp:addCustom', async (_e, { id, custom, secret }) => {
-    mcp.addCustom(id, custom);
+    mcp.addCustom(id, custom, secret);
     try {
       return await mcp.connect(id, { secret });
     } catch (e) {
@@ -255,23 +630,48 @@ function registerIpc() {
   });
   ipcMain.handle('mcp:setEnabled', (_e, { id, enabled }) => {
     store.saveMcp(id, { enabled: !!enabled });
-    return mcp.status();
+    const st = mcp.status();
+    if (win && !win.isDestroyed()) win.webContents.send('mcp:statusChanged', st);
+    return st;
   });
+  ipcMain.handle('mcp:reconnectAll', () => mcp.reconnectAll());
   ipcMain.handle('mcp:approvalResponse', (_e, { requestId, approved }) => {
     const waiter = approvalWaiters.get(requestId);
-    if (waiter) { approvalWaiters.delete(requestId); waiter(!!approved); }
+    if (waiter) waiter(!!approved);
     return true;
   });
 }
 
 if (process.platform === 'win32') app.setAppUserModelId('com.vertex.desktop');
+// Stable data folder across portable restarts (never the temp extraction
+// dir): %APPDATA%\Vertex on Windows, ~/.config/Vertex on Linux.
+try { app.setPath('userData', path.join(app.getPath('appData'), 'Vertex')); } catch { /* keep default */ }
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => showMainWindow());
+}
 
 app.whenReady().then(() => {
+  if (!gotLock) return;
   store = createStore(app.getPath('userData'), safeStorage);
+  chatStore = createChatStore(app.getPath('userData'));
+  terminal = createTerminal({
+    getRoot: () => store.getProjectPath(),
+    homeDir: app.getPath('home'),
+    onEvent: (ev) => {
+      if (win && !win.isDestroyed()) win.webContents.send('terminal:event', ev);
+    },
+  });
   telemetry.configure((store.getSettings() || {}).backendUrl);
+  applySystemAppSettings(store.getSettings() || {});
   mcp = createMcpManager({
     store,
     openExternal: (url) => shell.openExternal(url),
+    onDeviceCode: (info) => { if (win && !win.isDestroyed()) win.webContents.send('mcp:deviceCode', info); },
+    onStatusChanged: (st) => { if (win && !win.isDestroyed()) win.webContents.send('mcp:statusChanged', st); },
     homeDir: app.getPath('home'),
     dataDir: app.getPath('userData'),
   });
@@ -289,6 +689,14 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  if (tray) { try { tray.destroy(); } catch { /* noop */ } tray = null; }
   if (mcp) mcp.closeAll();
+  if (terminal) terminal.stopServer();
 });
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('window-all-closed', () => {
+  const s = (store && store.getSettings()) || {};
+  if (isQuitting || s.runInBackground === false) {
+    if (process.platform !== 'darwin') app.quit();
+  }
+});
