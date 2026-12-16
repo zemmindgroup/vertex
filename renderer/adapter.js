@@ -2944,17 +2944,13 @@
       + '</div>'
       + '<div class="diff-head"><b style="font-weight:500">' + esc(c.path) + '</b>'
       + '<span style="color:var(--green)">+' + (c.added || 0) + '</span><span style="color:var(--red)">-' + (c.removed || 0) + '</span>'
-      + '<span class="sp"></span><button class="btn" data-reject-change="' + c.id + '">Reject</button>'
-      + '<button class="btn btn-accent" data-accept-change="' + c.id + '">Accept</button></div>'
+      + '<span class="sp"></span></div>'
       + '<div class="vx-diff-view">' + String(c.diff || '').split('\n').map((line) => {
         const cls = line.startsWith('+++') || line.startsWith('---') ? 'hdr'
           : line.startsWith('+') ? 'add'
           : line.startsWith('-') ? 'del' : '';
         return '<div class="vx-diff-line' + (cls ? ' ' + cls : '') + '">' + esc(line || ' ') + '</div>';
-      }).join('') + '</div>'
-      + (realChanges.length > 1
-        ? '<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-reject-all>Reject all</button>'
-          + '<button class="btn btn-accent" data-accept-all>Accept all</button></div>' : '');
+      }).join('') + '</div>';
   }
   async function renderRealTasks(body) {
     let servers = [];
@@ -3046,7 +3042,7 @@
     const body = document.querySelector('.rp-body');
     if (body) {
       const text = body.textContent || '';
-      if (text.includes('src/components/buttons.tsx') && text.includes('Reject')) renderRealReview(body);
+      if (text.includes('src/components/buttons.tsx') && text.includes('ButtonProps')) renderRealReview(body);
       else if (text.includes('Indexing workspace') || text.includes('1,284 files')) renderRealTasks(body);
     }
     // Overview background-task count = real running servers (0 hides pill text update)
