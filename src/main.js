@@ -308,7 +308,8 @@ function registerIpc() {
     else messages.unshift({ role: 'system', content: contextNote });
     telemetry.usage({ email: login.email || '', type: 'api', provider: providerId, model: modelId });
     const mcpTools = mcp ? mcp.allTools() : [];
-    const tools = [...BUILTIN_TOOLS, ...mcpTools];
+    // Omit boilerplate plan_tasks from LLM tool list — Vertex Activity timeline already shows real live steps cleanly.
+    const tools = [...BUILTIN_TOOLS.filter((t) => t.name !== 'plan_tasks'), ...mcpTools];
     if (!providersApi.supportsTools(providerConfig(providerId))) {
       return providersApi.chat(providerConfig(providerId), key, modelId, messages, fetch, signal);
     }
