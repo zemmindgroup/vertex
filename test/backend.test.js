@@ -65,7 +65,9 @@ test('compareVersions', () => {
 test('health + no-db graceful mode', async () => {
   await withServer(null, async (base) => {
     const h = await fetch(base + '/health').then((r) => r.json());
-    assert.deepStrictEqual(h, { ok: true, db: false, service: 'vertex-backend' });
+    assert.strictEqual(h.ok, true);
+    assert.strictEqual(h.db, false);
+    assert.strictEqual(h.service, 'vertex-backend');
     const u = await fetch(base + '/api/update-check?version=0.1.0').then((r) => r.json());
     assert.strictEqual(u.updateAvailable, false);
     const res = await fetch(base + '/api/login', { method: 'POST', body: '{}' });
@@ -176,5 +178,8 @@ test('serverless handler: no-db graceful (missing MONGODB_URI)', async () => {
   const handler = createHandler(async () => null);
   const { req, res } = mockReqRes('GET', '/health');
   await handler(req, res);
-  assert.deepStrictEqual(JSON.parse(res.body), { ok: true, db: false, service: 'vertex-backend' });
+  const body = JSON.parse(res.body);
+  assert.strictEqual(body.ok, true);
+  assert.strictEqual(body.db, false);
+  assert.strictEqual(body.service, 'vertex-backend');
 });

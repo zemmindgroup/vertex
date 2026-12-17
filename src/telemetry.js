@@ -2,10 +2,11 @@
 /* Usage analytics client. Sends ONLY: login profile (id/name/email/
    picture/provider), which provider/model/MCP was used, session
    minutes, chat titles. Never API keys, never chat content.
-   Disabled until a backend URL is configured
-   (VERTEX_BACKEND_URL env or settings.backendUrl).
+   Default backend: https://vertex-backend-xi.vercel.app
+   (overridable via VERTEX_BACKEND_URL env or settings.backendUrl).
    Failures never break or block the app. */
-let backendUrl = (process.env.VERTEX_BACKEND_URL || '').replace(/\/+$/, '');
+const DEFAULT_BACKEND_URL = 'https://vertex-backend-xi.vercel.app';
+let backendUrl = (process.env.VERTEX_BACKEND_URL || DEFAULT_BACKEND_URL).replace(/\/+$/, '');
 let appVersion = '';
 let sessionStart = Date.now();
 
@@ -41,6 +42,7 @@ function base() {
 }
 
 module.exports = {
+  DEFAULT_BACKEND_URL,
   configure,
   getBackendUrl,
   login: (profile) => {

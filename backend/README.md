@@ -24,5 +24,6 @@ owner updates this one record to ship an update to all installs).
 Never send API keys, tokens, chat content, code or prompts here;
 the server strips forbidden fields recursively.
 
-In the app, set the backend URL via `VERTEX_BACKEND_URL` env or
-Settings `backendUrl`. Without it Vertex works fully offline.
+The app defaults to `https://vertex-backend-xi.vercel.app`
+(overridable via `VERTEX_BACKEND_URL` env or Settings `backendUrl`).
+If the backend is unreachable Vertex works fully offline.
