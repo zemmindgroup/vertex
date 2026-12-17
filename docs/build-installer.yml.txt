@@ -62,5 +62,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --title "Vertex $tag" --notes $notes
           }
-          gh release upload $tag dist/VertexInstaller.exe --clobber
+          # Also split the installer into 45 MB parts for slow connections
+          # that stall on one big download, plus a double-click join helper.
+          $exe = 'dist/VertexInstaller.exe'
+          $chunk = 45MB
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $parts = @()
+          for ($i = 0; $i * $chunk -lt $bytes.Length; $i++) {
+            $name = 'VertexInstaller.part{0:d2}.bin' -f $i
+            $len = [Math]::Min($chunk, $bytes.Length - $i * $chunk)
+            $buf = New-Object byte[] $len
+            [Array]::Copy($bytes, $i * $chunk, $buf, 0, $len)
+            [IO.File]::WriteAllBytes("dist/$name", $buf)
+            $parts += $name
+          }
+          $bat = @('@echo off','setlocal','cd /d %~dp0')
+          foreach ($part in $parts) {
+            $size = (Get-Item "dist/$part").Length
+            $bat += "if not exist $part (echo Missing $part & pause & exit /b 1)"
+            $bat += "for %%F in ($part) do if not %%~zF==$size (echo $part incomplete, download again & pause & exit /b 1)"
+          }
+          $bat += 'copy /b ' + ($parts -join '+') + ' VertexInstaller.exe >nul'
+          $bat += 'if errorlevel 1 (echo Join failed & pause & exit /b 1)'
+          $bat += 'echo VertexInstaller.exe ready. Double-click it to install.'
+          $bat += 'pause'
+          Set-Content -Path dist/Join-VertexInstaller.bat -Value $bat -Encoding ascii
+          $assets = @($exe) + ($parts | ForEach-Object { "dist/$_" }) + @('dist/Join-VertexInstaller.bat')
+          gh release upload $tag @assets --clobber
           Write-Host "Download: https://github.com/zemmindgroup/vertex/releases/download/$tag/VertexInstaller.exe"
+          Write-Host "Slow connection: download the .part files + Join-VertexInstaller.bat from the same release, then double-click the helper."
