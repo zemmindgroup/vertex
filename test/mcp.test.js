@@ -25,6 +25,12 @@ test('catalog: remote & free OAuth servers map to real endpoints, unknown stays 
   assert.equal(M.catalogEntry('notion', ctx).kind, 'http');
   assert.equal(M.catalogEntry('stripe', ctx).url, 'https://mcp.stripe.com');
   assert.equal(M.catalogEntry('does-not-exist', ctx), null);
+  // Mock/guessed endpoints removed: no catalog entry, cannot be connected.
+  for (const mock of ['hostinger', 'gmail', 'googledrive', 'wisprflow', 'railway', 'cpanel', 'looker']) {
+    assert.equal(M.catalogEntry(mock, ctx), null, mock);
+  }
+  // Every MCP shown in Marketplace/Settings must have a real definition.
+  for (const id of M.FREE_MCP_IDS) assert.ok(M.catalogEntry(id, ctx), id);
   assert.ok(Array.isArray(M.FREE_MCP_IDS) && M.FREE_MCP_IDS.includes('github') && M.FREE_MCP_IDS.includes('fetch'));
   assert.ok(!M.FREE_MCP_IDS.includes('mongodb') && !M.FREE_MCP_IDS.includes('brave'));
   assert.match(M.GITHUB_PERMISSIONS_URL, /^https:\/\/github\.com\/settings\/connections\/applications\//);

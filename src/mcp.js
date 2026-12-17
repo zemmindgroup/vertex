@@ -23,7 +23,9 @@ const CLIENT_INFO = { name: 'Vertex', version: '0.1.0' };
 const GITHUB_MCP_CLIENT_ID = process.env.VERTEX_GITHUB_CLIENT_ID || 'Ov23liiaKQ6o90Zkl9PY';
 const GITHUB_PERMISSIONS_URL = `https://github.com/settings/connections/applications/${GITHUB_MCP_CLIENT_ID}`;
 
-/* Verified free / zero-manual-API-key MCP plugins (built-in, local npx, or browser OAuth). */
+/* Only genuinely connectable MCPs are listed: built-in, local npx packages,
+   or remote servers with real published OAuth endpoints. Guessed/mock
+   endpoints were removed (2026-12-17) — do not re-add unverified ones. */
 const FREE_MCP_IDS = [
   'github',
   'fetch',
@@ -54,7 +56,6 @@ const FREE_MCP_IDS = [
    but connect() fails with a clear, honest error.                    */
 /* ------------------------------------------------------------------ */
 const REMOTE = {
-  github: 'https://api.githubcopilot.com/mcp/',
   notion: 'https://mcp.notion.com/mcp',
   linear: 'https://mcp.linear.app/mcp',
   stripe: 'https://mcp.stripe.com',
@@ -65,50 +66,8 @@ const REMOTE = {
   supabase: 'https://mcp.supabase.com/mcp',
   atlassian: 'https://mcp.atlassian.com/v1/mcp',
   jira: 'https://mcp.atlassian.com/v1/mcp',
-  wisprflow: 'https://api.wisprflow.ai/connect/mcp',
-  slack: 'https://mcp.slack.com/mcp',
   canva: 'https://mcp.canva.com/mcp',
-  invideo: 'https://mcp.invideo.io/mcp',
-  klingai: 'https://mcp.klingai.com/mcp',
-  mobbin: 'https://mcp.mobbin.com/mcp',
-  anydo: 'https://mcp.any.do/mcp',
-  clickup: 'https://mcp.clickup.com/mcp',
-  docusign: 'https://mcp.docusign.com/mcp',
-  dropbox: 'https://mcp.dropbox.com/mcp',
-  granola: 'https://mcp.granola.ai/mcp',
   netlify: 'https://netlify-mcp.netlify.app/mcp',
-  railway: 'https://mcp.railway.com/mcp',
-  wix: 'https://mcp.wix.com/mcp',
-  arizeax: 'https://mcp.arize.com/mcp',
-  auth0: 'https://mcp.auth0.com/mcp',
-  base44: 'https://mcp.base44.com/mcp',
-  betterstack: 'https://mcp.betterstack.com/mcp',
-  browserbase: 'https://mcp.browserbase.com/mcp',
-  clerk: 'https://mcp.clerk.com/mcp',
-  bigin: 'https://mcp.bigin.com/mcp',
-  databricks: 'https://mcp.databricks.com/mcp',
-  intercom: 'https://mcp.intercom.com/mcp',
-  semrush: 'https://mcp.semrush.com/mcp',
-  n8n: 'https://mcp.n8n.io/mcp',
-  aiven: 'https://mcp.aiven.io/mcp',
-  hostinger: 'https://mcp.hostinger.com/mcp',
-  namecheap: 'https://mcp.namecheap.com/mcp',
-  godaddy: 'https://mcp.godaddy.com/mcp',
-  hostgator: 'https://mcp.hostgator.com/mcp',
-  bluehost: 'https://mcp.bluehost.com/mcp',
-  digitalocean: 'https://mcp.digitalocean.com/mcp',
-  vultr: 'https://mcp.vultr.com/mcp',
-  linode: 'https://mcp.linode.com/mcp',
-  render: 'https://mcp.render.com/mcp',
-  heroku: 'https://mcp.heroku.com/mcp',
-  cpanel: 'https://mcp.cpanel.net/mcp',
-  googledocs: 'https://mcp.googleapis.com/docs',
-  googlesheets: 'https://mcp.googleapis.com/sheets',
-  googleslides: 'https://mcp.googleapis.com/slides',
-  googledrive: 'https://mcp.googleapis.com/drive',
-  googlecalendar: 'https://mcp.googleapis.com/calendar',
-  gmail: 'https://mcp.googleapis.com/gmail',
-  looker: 'https://mcp.googleapis.com/looker',
 };
 
 function catalogEntry(id, ctx) {
