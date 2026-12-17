@@ -95,7 +95,7 @@ async function handleRequest(req, res, getDb) {
         });
       }
 
-      if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+      if (req.method !== 'POST') return send(res, 404, { error: 'not found', path: url.pathname, orig: req.headers['x-vercel-original-path'] || req.headers['x-original-path'] || null });
       const data = clean(await readBody(req)) || {};
       if (!db) return send(res, 503, { error: 'database not configured' });
 
