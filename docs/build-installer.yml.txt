@@ -27,6 +27,7 @@ jobs:
           Invoke-WebRequest https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.2/whisper-bin-x64.zip -OutFile whisper.zip
           Expand-Archive whisper.zip -DestinationPath whisper-tmp -Force
           Copy-Item whisper-tmp/Release/* build/whisper/win/ -Recurse -Force
+          [IO.File]::WriteAllBytes('installer/assets/logo.png', [Convert]::FromBase64String((Get-Content installer/assets/logo.png.b64 -Raw)))
           Invoke-WebRequest https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin -OutFile build/whisper/ggml-base.bin
       - name: Write Google OAuth config from secrets
         shell: pwsh
@@ -36,18 +37,24 @@ jobs:
         run: |
           $cfg = @{ installed = @{ client_id = $env:CID; client_secret = $env:CSECRET } } | ConvertTo-Json
           Set-Content -Path src/google-oauth.json -Value $cfg
-      - name: Build VertexInstaller.exe (NSIS) and publish release on tag
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Test
+        run: npm test
+      - name: Build Vertex app (win-unpacked payload)
+        run: npx electron-builder --win dir --publish never
+      - name: Stage payload into custom installer
+        run: node scripts/stage-installer-payload.js
+      - name: Build custom VertexInstaller.exe
         run: |
-          if ($env:GITHUB_REF -like 'refs/tags/*') { npx electron-builder --win nsis --publish always }
-          else { npx electron-builder --win nsis --publish never }
-      - name: Upload installer artifact
+          npm --prefix installer install
+          npm --prefix installer run dist:win
+      - name: Upload VertexInstaller.exe artifact
         uses: actions/upload-artifact@v4
         with:
           name: VertexInstaller
-          path: |
-            dist/VertexInstaller.exe
-            dist/latest.yml
-            dist/*.blockmap
+          path: installer/dist/VertexInstaller.exe
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create $env:GITHUB_REF_NAME installer/dist/VertexInstaller.exe --title "Vertex $env:GITHUB_REF_NAME" --notes "VertexInstaller.exe - custom Vertex setup. Chats and keys stay in %APPDATA%\Vertex."

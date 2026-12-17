@@ -1,0 +1,77 @@
+// Pure helpers for the Vertex custom installer (unit-tested).
+const path = require('path');
+
+function parseArgs(argv) {
+  const out = { silent: false, uninstall: false, dir: '', launch: true };
+  for (const a of argv || []) {
+    const s = String(a);
+    if (s === '/S' || s === '--silent' || s === '-s') out.silent = true;
+    else if (s === '--uninstall') out.uninstall = true;
+    else if (s === '--no-launch') out.launch = false;
+    else if (s.startsWith('--dir=')) out.dir = s.slice(6).replace(/^"|"$/g, '');
+    else if (/^\/D=/i.test(s)) out.dir = s.slice(3).replace(/^"|"$/g, '');
+  }
+  return out;
+}
+
+function defaultInstallDir(env) {
+  const local = env.LOCALAPPDATA || path.join(env.USERPROFILE || 'C:\\Users\\Default', 'AppData', 'Local');
+  return path.join(local, 'Programs', 'Vertex');
+}
+
+function dataDir(env) {
+  const roaming = env.APPDATA || path.join(env.USERPROFILE || 'C:\\Users\\Default', 'AppData', 'Roaming');
+  return path.join(roaming, 'Vertex'); // chats/keys/settings — never deleted by installer
+}
+
+function validateDest(dest) {
+  const d = String(dest || '').trim();
+  if (!d) return 'Please choose a destination folder.';
+  if (!/^[a-zA-Z]:[\\/]/.test(d) && !d.startsWith('\\\\')) return 'Please choose a full path, for example D:\\Vertex.';
+  if (/^[a-zA-Z]:[\\/]?$/.test(d)) return 'Please choose a folder inside the drive, for example D:\\Vertex.';
+  const lower = d.toLowerCase().replace(/[\\/]+$/, '');
+  if (lower.endsWith('\\appdata\\roaming\\vertex')) return 'That folder holds your chats and keys. Please choose another folder for the program files.';
+  return '';
+}
+
+function formatBytes(n) {
+  if (!Number.isFinite(n) || n < 0) return 'unknown';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0; let v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(i ? 1 : 0)} ${u[i]}`;
+}
+
+// Registry commands (HKCU — no admin needed) for context menu + uninstall entry.
+function registryCommands(dest, version) {
+  const exe = path.win32.join(dest, 'Vertex.exe');
+  const unins = path.win32.join(dest, 'Uninstall Vertex.exe');
+  const q = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
+  return [
+    ['add', 'HKCU\\Software\\Classes\\*\\shell\\Open with Vertex', '/ve', '/d', 'Open with Vertex', '/f'],
+    ['add', 'HKCU\\Software\\Classes\\*\\shell\\Open with Vertex', '/v', 'Icon', '/d', exe, '/f'],
+    ['add', 'HKCU\\Software\\Classes\\*\\shell\\Open with Vertex\\command', '/ve', '/d', `${q(exe)} "%1"`, '/f'],
+    ['add', 'HKCU\\Software\\Classes\\Directory\\shell\\Open with Vertex', '/ve', '/d', 'Open with Vertex', '/f'],
+    ['add', 'HKCU\\Software\\Classes\\Directory\\shell\\Open with Vertex', '/v', 'Icon', '/d', exe, '/f'],
+    ['add', 'HKCU\\Software\\Classes\\Directory\\shell\\Open with Vertex\\command', '/ve', '/d', `${q(exe)} "%1"`, '/f'],
+    ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'DisplayName', '/d', 'Vertex', '/f'],
+    ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'DisplayVersion', '/d', version || '0.1.0', '/f'],
+    ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'Publisher', '/d', 'Vertex', '/f'],
+    ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'InstallLocation', '/d', dest, '/f'],
+    ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'DisplayIcon', '/d', exe, '/f'],
+    ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'UninstallString', '/d', `${q(unins)} --uninstall`, '/f'],
+    ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'NoModify', '/t', 'REG_DWORD', '/d', '1', '/f'],
+    ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'NoRepair', '/t', 'REG_DWORD', '/d', '1', '/f'],
+  ];
+}
+
+function shortcutScript(dest, desktop, startMenu) {
+  const exe = path.win32.join(dest, 'Vertex.exe');
+  const lines = ['$s = New-Object -ComObject WScript.Shell'];
+  const mk = (where) => ` $l = $s.CreateShortcut("${where}"); $l.TargetPath = "${exe}"; $l.WorkingDirectory = "${dest}"; $l.IconLocation = "${exe}"; $l.Description = "Vertex"; $l.Save();`;
+  if (desktop) lines.push(`$d = [Environment]::GetFolderPath('Desktop');` + mk('$d\\Vertex.lnk'.replace('$d', '$d')));
+  if (startMenu) lines.push(`$m = Join-Path ([Environment]::GetFolderPath('Programs')) 'Vertex'; New-Item -ItemType Directory -Force $m | Out-Null;` + mk('$m\\Vertex.lnk'));
+  return lines.join('\n');
+}
+
+module.exports = { parseArgs, defaultInstallDir, dataDir, validateDest, formatBytes, registryCommands, shortcutScript };

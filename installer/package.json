@@ -1,0 +1,17 @@
+{
+  "name": "vertex-installer",
+  "version": "0.1.0",
+  "description": "Vertex Setup — custom installer",
+  "main": "main.js",
+  "private": true,
+  "scripts": { "start": "electron .", "dist:win": "electron-builder --win portable" },
+  "devDependencies": { "electron": "^33.2.0", "electron-builder": "^25.1.8" },
+  "build": {
+    "appId": "com.vertex.setup",
+    "productName": "Vertex Setup",
+    "files": ["main.js", "preload.js", "install-core.js", "renderer/**/*", "assets/**/*", "package.json"],
+    "extraResources": [{ "from": "payload", "to": "payload" }],
+    "win": { "target": [{ "target": "portable", "arch": ["x64"] }], "icon": "../build/icon.ico" },
+    "portable": { "artifactName": "VertexInstaller.exe" }
+  }
+}

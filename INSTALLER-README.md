@@ -1,21 +1,30 @@
 # Vertex Installer + Auto-Update
 
 ## What the installer does
-- File users download: **VertexInstaller.exe** (NSIS wizard, not one-click:
-  Welcome -> License -> Destination -> Tasks -> Installing -> Finish,
-  "Launch Vertex" checked; no website opens after install).
-- Default install (per-user, no admin): `%LOCALAPPDATA%\Programs\Vertex`.
-  Wizard allows changing folder / all-users (Program Files, admin prompt).
-- Data/history/cache/chats/keys/MCP tokens: `%APPDATA%\Vertex`
-  (app sets userData there). Updates and uninstall never delete it.
-- Desktop + Start Menu shortcuts, "Open with Vertex" Explorer context
-  menu (files and folders), install dir added to user PATH,
-  standard Windows uninstaller (Settings > Apps > Vertex).
-- Wizard font/design: NSIS uses the Windows system font (Segoe UI);
-  Google Sans cannot be embedded in a standard NSIS wizard and the
-  HTML installer mock (steps rail/custom checkboxes) cannot be matched
-  exactly in NSIS. Icon, license text and lime branding via icon are
-  applied; a fully custom wizard would need a custom installer app.
+- File users download: **VertexInstaller.exe** — Vertex's own custom
+  setup app (`installer/`), matching the approved design exactly:
+  white window, steps rail with ticks (Welcome -> License -> Location
+  -> Options -> Ready -> Installing -> Finish), Google Sans, real
+  Vertex logo, lime buttons. No website opens after install.
+- Location step: user picks any folder/drive (Browse button, e.g.
+  `D:\Vertex`); program files go there. Default per-user, no admin:
+  `%LOCALAPPDATA%\Programs\Vertex`.
+- Data/history/cache/chats/keys/MCP tokens always stay in
+  `%APPDATA%\Vertex` (like Antigravity) — install, update and
+  uninstall never delete it.
+- Options: Desktop + Start Menu shortcuts, "Open with Vertex"
+  Explorer context menu (files and folders), Add to PATH.
+  Uninstaller in Settings > Apps > Vertex (keeps %APPDATA% data).
+- Silent mode for auto-update: `VertexInstaller.exe /S` reinstalls
+  over the previous location (remembered in
+  `%APPDATA%\Vertex\install.json`) and relaunches Vertex.
+- How it is built: GitHub Actions builds the Vertex app
+  (`electron-builder --win dir`), stages it as `installer/payload`,
+  then packages the custom installer as a single portable
+  `VertexInstaller.exe` with the payload inside.
+- Code signing: the EXE is unsigned until a code-signing certificate
+  is bought; Windows SmartScreen will warn ("More info" -> "Run
+  anyway"). Signing cannot be faked — it needs a real certificate.
 
 ## Auto-update (like Antigravity/VS Code)
 Primary path (MongoDB flag): when a backend URL is configured
@@ -40,7 +49,7 @@ unsigned builds show SmartScreen.
 2. Commit + push, then tag: `git tag v0.1.1 && git push --tags`
    (or run "Build Vertex Installer" workflow manually for a test build).
 3. GitHub Actions (windows-latest) builds VertexInstaller.exe and, on a
-   tag, publishes the GitHub Release with latest.yml + blockmap.
+   tag, publishes the GitHub Release with VertexInstaller.exe.
    (Workflow file: docs/build-installer.yml.txt — copy it to
    .github/workflows/build-installer.yml in the repo; the GitHub
    connector cannot push workflow files.)
@@ -52,5 +61,5 @@ unsigned builds show SmartScreen.
    download VertexInstaller.exe from the release/website.
 
 ## Build locally on Windows
-`npm install` then `npm run dist:win` -> `dist/VertexInstaller.exe`.
-(Linux needs Wine for NSIS; not available on the build VM used here.)
+`npm install` then `npm run dist:installer` -> `installer/dist/VertexInstaller.exe`.
+(Windows build; on Linux electron-builder needs Wine for the EXE icon/signing step.)

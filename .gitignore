@@ -4,3 +4,7 @@ dist/
 
 # Google OAuth client file: never commit publicly; CI uses env vars
 src/google-oauth.json
+
+installer/payload/
+installer/dist/
+installer/node_modules/
