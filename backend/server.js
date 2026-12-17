@@ -72,7 +72,7 @@ async function handleRequest(req, res, getDb) {
       const db = await getDb().catch(() => null);
 
       if ((url.pathname === '/health' || url.pathname === '/') && req.method === 'GET') {
-        return send(res, 200, { ok: true, db: !!db, service: 'vertex-backend' });
+        return send(res, 200, { ok: true, db: !!db, service: 'vertex-backend', ...(db ? {} : { dbError: global.__vertexDbError || (process.env.MONGODB_URI ? 'connect failed' : 'MONGODB_URI not set') }) });
       }
 
       if (url.pathname === '/api/update-check' && req.method === 'GET') {
@@ -95,7 +95,7 @@ async function handleRequest(req, res, getDb) {
         });
       }
 
-      if (req.method !== 'POST') return send(res, 404, { error: 'not found', path: url.pathname, orig: req.headers['x-vercel-original-path'] || req.headers['x-original-path'] || null });
+      if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
       const data = clean(await readBody(req)) || {};
       if (!db) return send(res, 503, { error: 'database not configured' });
 
@@ -170,7 +170,7 @@ async function connectDb() {
 function getDbCached() {
   if (!global.__vertexDbPromise) {
     global.__vertexDbPromise = connectDb().catch((e) => {
-      console.error('MongoDB connect failed:', e.message);
+      console.error('MongoDB connect failed:', e.message); global.__vertexDbError = String(e.message).slice(0, 300);
       global.__vertexDbPromise = null;
       return null;
     });
