@@ -95,4 +95,15 @@ function pngToIco(png, size) {
   entry.writeUInt32LE(png.length, 8); entry.writeUInt32LE(22, 12);
   return Buffer.concat([head, entry, png]);
 }
-module.exports = { parseArgs, pngToIco, defaultInstallDir, dataDir, validateDest, formatBytes, registryCommands, shortcutScript, removeFromPathScript, UNINSTALL_KEYS };
+module.exports = { parseArgs, pngToIco, defaultInstallDir, dataDir, validateDest, formatBytes, registryCommands, shortcutScript, removeFromPathScript, UNINSTALL_KEYS, listFiles };
+
+// List payload files. fsImpl must be original-fs inside Electron so that
+// resources/app.asar is treated as a real file, not a virtual directory.
+function listFiles(fsImpl, dir, base = dir, out = []) {
+  for (const e of fsImpl.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory() && !/\.asar$/i.test(e.name)) listFiles(fsImpl, p, base, out);
+    else out.push({ src: p, rel: path.relative(base, p), size: fsImpl.statSync(p).size });
+  }
+  return out;
+}
