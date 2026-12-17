@@ -1206,7 +1206,7 @@
           + '<button class="btn primary" type="button">Connect ' + esc(ext ? ext.name : step.connectMcp) + '</button>';
         const btn = card.querySelector('button');
         btn.addEventListener('click', async () => {
-          btn.disabled = true; btn.textContent = 'Connecting…';
+          btn.disabled = true; btn.innerHTML = '<span class="vx-spinner"></span>';
           let ok = false;
           if (ext) ok = await connectMcpReal(ext);
           else D.toast('Unknown MCP: ' + step.connectMcp);
@@ -2437,6 +2437,10 @@
   }, true);
 
   /* ---------- MCP: real connect (stdio / remote OAuth) ---------- */
+
+  // Spinning loader for MCP connect buttons (no plain "Connecting" text).
+  (function(){const st=document.createElement('style');st.textContent='.vx-spinner{display:inline-block;width:16px;height:16px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:vxspin .7s linear infinite;vertical-align:-3px}@keyframes vxspin{to{transform:rotate(360deg)}}';document.head.appendChild(st);})();
+  function setBtnLoading(b){b.disabled=true;b.dataset.vxOld=b.innerHTML;b.innerHTML='<span class="vx-spinner" aria-label="Connecting"></span>';}
   let allowMcpInChat = false;
   let lastCustMenuId = null;
 
@@ -2503,9 +2507,10 @@
       + '<h3>Authorize GitHub</h3>'
       + '<p>Enter this code in the GitHub page that just opened (already copied to clipboard):</p>'
       + '<div style="display:flex;align-items:center;gap:10px;margin:14px 0;padding:12px 14px;border-radius:12px;background:var(--input);border:1px solid var(--border)">'
-      + '<code style="font-size:1.35rem;font-weight:700;letter-spacing:2px;flex:1;text-align:center">' + esc(info.userCode) + '</code>'
+      + '<code data-copy-text="' + esc(info.userCode) + '" title="Click to copy" style="cursor:pointer;user-select:all;font-size:1.35rem;font-weight:700;letter-spacing:2px;flex:1;text-align:center">' + esc(info.userCode) + '</code>'
       + '<button class="btn" type="button" data-copy-text="' + esc(info.userCode) + '"><span class="ms">content_copy</span><span>Copy</span></button></div>'
       + '<p style="font-size:.88rem;opacity:.8">Link: <a class="srv-link" data-open-url="' + esc(info.verificationUri || 'https://github.com/login/device') + '">' + esc(info.verificationUri || 'https://github.com/login/device') + '</a></p>'
+      + '<p style="display:flex;align-items:center;gap:8px;opacity:.85"><span class="vx-spinner"></span> Waiting for authorization… this window closes automatically when connected.</p>'
       + '<div class="modal-btns"><button class="btn" type="button" data-close-dev>Close</button></div></div>';
     document.body.appendChild(ov);
     activeDeviceModal = ov;
@@ -2607,7 +2612,7 @@
     }
     D.toast(isLocalFree ? ('Connecting to ' + ext.name + '…') : ('Connecting to ' + ext.name + ' — browser mein login khul raha hai…'));
     document.querySelectorAll('[data-cust-add="' + ext.id + '"],[data-mcp-connect="' + ext.id + '"]').forEach((b) => {
-      b.disabled = true; b.textContent = 'Connecting…';
+      setBtnLoading(b);
     });
     try {
       let res = await V.mcp.connect(ext.id);

@@ -814,16 +814,17 @@ class GitHubMcpClient {
     if (!startRes.ok || !start.device_code) {
       throw new Error('GitHub OAuth start nahi ho saka. Dobara try karein.');
     }
-    const verificationUri = start.verification_uri || 'https://github.com/login/device';
+    const verificationUri = start.verification_uri_complete || start.verification_uri || 'https://github.com/login/device';
     if (this.onDeviceCode) {
       try { this.onDeviceCode({ id: 'github', userCode: start.user_code, verificationUri }); } catch { /* noop */ }
     }
     if (this.openExternal) this.openExternal(verificationUri);
-    const interval = Math.max(5, start.interval || 5);
-    const expiresAt = Date.now() + Math.min(300, start.expires_in || 300) * 1000;
+    let interval = Math.max(5, start.interval || 5);
+    const expiresAt = Date.now() + (start.expires_in || 900) * 1000;
     while (Date.now() < expiresAt) {
       await new Promise((r) => setTimeout(r, interval * 1000));
-      const pollRes = await this.fetchImpl('https://github.com/login/oauth/access_token', {
+      let pollRes;
+      try { pollRes = await this.fetchImpl('https://github.com/login/oauth/access_token', {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -831,8 +832,9 @@ class GitHubMcpClient {
           device_code: start.device_code,
           grant_type: 'urn:ietf:params:oauth:grant-type:device-code',
         }),
-      });
+      }); } catch { continue; } // transient network error: keep polling
       const data = await pollRes.json().catch(() => ({}));
+      if (data.error === 'slow_down') interval += 5;
       if (data.access_token) {
         this.token = data.access_token;
         const me = await this.api('/user');

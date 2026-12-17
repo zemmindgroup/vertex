@@ -139,16 +139,17 @@ async function githubStart(openExternal) {
     interval: Math.max(5, data.interval || 5),
     expiresAt: Date.now() + (data.expires_in || 900) * 1000,
   };
-  openExternal(data.verification_uri || 'https://github.com/login/device');
+  openExternal(data.verification_uri_complete || data.verification_uri || 'https://github.com/login/device');
   return { userCode: data.user_code, verificationUri: data.verification_uri };
 }
 
 async function githubWait() {
   if (!githubPending) throw new Error('GitHub login pehle start karein.');
-  const { deviceCode, interval, expiresAt } = githubPending;
+  const { deviceCode, expiresAt } = githubPending; let interval = githubPending.interval;
   while (Date.now() < expiresAt) {
     await new Promise((r) => setTimeout(r, interval * 1000));
-    const res = await fetch('https://github.com/login/oauth/access_token', {
+    let res;
+    try { res = await fetch('https://github.com/login/oauth/access_token', {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -156,8 +157,9 @@ async function githubWait() {
         device_code: deviceCode,
         grant_type: 'urn:ietf:params:oauth:grant-type:device-code',
       }),
-    });
+    }); } catch { continue; }
     const data = await res.json().catch(() => ({}));
+    if (data.error === 'slow_down') interval += 5;
     if (data.access_token) {
       githubPending = null;
       const headers = { Authorization: `Bearer ${data.access_token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'Vertex' };

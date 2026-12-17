@@ -87,15 +87,15 @@
   "private": true,
   "scripts": {
     "build-renderer": "python3 scripts/build-renderer.py",
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/store.js && node --check src/providers.js && node --check src/files.js && node --check src/voice.js && node --check src/auth.js && node --check src/mcp.js && node --check src/telemetry.js && node --check renderer/adapter.js && node --check src/agent-tools.js && node --check src/agent-prompt.js && node --check src/chats.js && node --check src/terminal.js && node --check src/updater.js && node --check backend/server.js && node --check installer/main.js && node --check installer/preload.js && node --check installer/install-core.js",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/store.js && node --check src/providers.js && node --check src/files.js && node --check src/voice.js && node --check src/auth.js && node --check src/mcp.js && node --check src/telemetry.js && node --check renderer/adapter.js && node --check src/agent-tools.js && node --check src/agent-prompt.js && node --check src/chats.js && node --check src/terminal.js && node --check src/updater.js && node --check backend/server.js",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win nsis",
     "start": "electron .",
-    "test": "node --test test/providers.test.js test/mcp.test.js test/agent-tools.test.js test/chats.test.js test/terminal.test.js test/backend.test.js test/telemetry.test.js test/installer.test.js",
+    "test": "node --test test/providers.test.js test/mcp.test.js test/agent-tools.test.js test/chats.test.js test/terminal.test.js test/backend.test.js test/telemetry.test.js",
     "dist:win:portable": "electron-builder --win portable",
-    "dist:installer": "electron-builder --win dir && node scripts/stage-installer-payload.js && npm --prefix installer install && npm --prefix installer run dist:win"
+    "dist:installer": "electron-builder --win nsis --publish never"
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "dependencies": {
     "electron-updater": "^6.3.9"
   }
