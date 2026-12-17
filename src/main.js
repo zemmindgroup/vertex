@@ -194,9 +194,17 @@ function registerIpc() {
   }));
   ipcMain.handle('settings:set', (_e, patch) => {
     const next = store.setSettings(patch || {});
+    telemetry.configure(next.backendUrl, app.getVersion());
     applySystemAppSettings(next);
     return next;
   });
+  ipcMain.handle('update:check', async () => {
+    const updater = require('./updater');
+    const result = await updater.checkForUpdates(true);
+    return { ...result, state: updater.getState(), version: app.getVersion() };
+  });
+  ipcMain.handle('update:install', () => require('./updater').installDownloaded());
+  ipcMain.handle('update:state', () => ({ state: require('./updater').getState(), version: app.getVersion() }));
   ipcMain.handle('login:set', (_e, value) => { store.setLogin(value || null); return true; });
   ipcMain.handle('auth:google', async () => {
     const profile = await authApi.googleSignIn((url) => shell.openExternal(url));
@@ -467,8 +475,16 @@ function registerIpc() {
   ipcMain.handle('chats:get', () => chatStore.getState());
   ipcMain.handle('chats:saveProject', (_e, p) => chatStore.upsertProject(p || {}));
   ipcMain.handle('chats:deleteProject', (_e, { id } = {}) => chatStore.deleteProject(id));
-  ipcMain.handle('chats:createConversation', (_e, c) => chatStore.createConversation(c || {}));
-  ipcMain.handle('chats:renameConversation', (_e, { id, title, auto } = {}) => chatStore.renameConversation(id, title, { auto: !!auto }));
+  ipcMain.handle('chats:createConversation', (_e, c) => {
+    const conv = chatStore.createConversation(c || {});
+    if (c && c.title) telemetry.chatTitle((store.getLogin() || {}).email, c.title);
+    return conv;
+  });
+  ipcMain.handle('chats:renameConversation', (_e, { id, title, auto } = {}) => {
+    const conv = chatStore.renameConversation(id, title, { auto: !!auto });
+    if (title) telemetry.chatTitle((store.getLogin() || {}).email, title);
+    return conv;
+  });
   ipcMain.handle('chats:setPinned', (_e, { id, pinned } = {}) => chatStore.setPinned(id, pinned));
   ipcMain.handle('chats:deleteConversation', (_e, { id } = {}) => chatStore.deleteConversation(id));
   ipcMain.handle('chats:appendMessage', (_e, { id, message } = {}) => chatStore.appendMessage(id, message));
@@ -678,7 +694,7 @@ app.whenReady().then(() => {
       if (win && !win.isDestroyed()) win.webContents.send('terminal:event', ev);
     },
   });
-  telemetry.configure((store.getSettings() || {}).backendUrl);
+  telemetry.configure((store.getSettings() || {}).backendUrl, app.getVersion());
   applySystemAppSettings(store.getSettings() || {});
   mcp = createMcpManager({
     store,
@@ -698,11 +714,13 @@ app.whenReady().then(() => {
   });
   registerIpc();
   createWindow();
+  try { require('./updater').initAutoUpdate(() => win, telemetry); } catch { /* updates optional */ }
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
 app.on('before-quit', () => {
   isQuitting = true;
+  try { telemetry.sessionEnd(store && store.getLogin() ? store.getLogin().email : ''); } catch { /* noop */ }
   if (tray) { try { tray.destroy(); } catch { /* noop */ } tray = null; }
   if (mcp) mcp.closeAll();
   if (terminal) terminal.stopServer();

@@ -1,0 +1,8 @@
+Vertex License Agreement
+
+Vertex is free software provided "as is", without warranty of any kind.
+Vertex has no built-in paid AI: you add your own API keys and pay your
+chosen providers directly under their terms. Your API keys, chats,
+projects and files stay on your computer. You are responsible for
+actions you approve the agent to perform and for reviewing changes
+before accepting them. By installing Vertex you accept these terms.

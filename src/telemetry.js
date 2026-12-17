@@ -1,23 +1,71 @@
 'use strict';
-/* Usage analytics client. Sends ONLY: login profile (name/email),
-   which provider/model/MCP was used, session minutes, chat titles.
-   Never API keys, never chat content. Disabled until a backend URL
-   is configured (VERTEX_BACKEND_URL env or settings.backendUrl). */
-let backendUrl = process.env.VERTEX_BACKEND_URL || '';
-function configure(url) { if (url) backendUrl = String(url).replace(/\/+$/, ''); }
-async function post(pathname, data) {
-  if (!backendUrl) return;
-  try {
-    await fetch(backendUrl + pathname, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-      signal: AbortSignal.timeout(5000),
-    });
-  } catch { /* analytics must never break the app */ }
+/* Usage analytics client. Sends ONLY: login profile (id/name/email/
+   picture/provider), which provider/model/MCP was used, session
+   minutes, chat titles. Never API keys, never chat content.
+   Disabled until a backend URL is configured
+   (VERTEX_BACKEND_URL env or settings.backendUrl).
+   Failures never break or block the app. */
+let backendUrl = (process.env.VERTEX_BACKEND_URL || '').replace(/\/+$/, '');
+let appVersion = '';
+let sessionStart = Date.now();
+
+function configure(url, version) {
+  if (url) backendUrl = String(url).replace(/\/+$/, '');
+  if (version) appVersion = String(version);
+  sessionStart = Date.now();
 }
+function getBackendUrl() { return backendUrl; }
+
+async function request(pathname, options) {
+  if (!backendUrl) return null;
+  try {
+    const res = await fetch(backendUrl + pathname, {
+      ...options,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    return await res.json().catch(() => null);
+  } catch { return null; /* offline-safe */ }
+}
+
+function post(pathname, data) {
+  return request(pathname, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+}
+
+function base() {
+  return { appVersion, os: process.platform };
+}
+
 module.exports = {
   configure,
-  login: (profile) => post('/api/login', { user: profile }),
-  usage: (event) => post('/api/usage', event),
+  getBackendUrl,
+  login: (profile) => {
+    if (!profile) return Promise.resolve(null);
+    const user = {
+      id: profile.id || profile.sub || profile.login || profile.email || '',
+      name: profile.name || '', email: profile.email || '',
+      picture: profile.picture || profile.avatarUrl || profile.avatar_url || '',
+      provider: profile.provider || '',
+    };
+    return post('/api/login', { user, ...base() });
+  },
+  usage: (event) => post('/api/usage', { ...(event || {}), ...base() }),
+  chatTitle: (email, chatTitle) => {
+    if (!chatTitle) return Promise.resolve(null);
+    return post('/api/usage', {
+      email: email || '', type: 'chat', chatTitle: String(chatTitle).slice(0, 200), ...base(),
+    });
+  },
+  sessionEnd: (email) => {
+    const minutes = Math.round(((Date.now() - sessionStart) / 60000) * 10) / 10;
+    if (minutes <= 0) return Promise.resolve(null);
+    return post('/api/usage', { email: email || '', type: 'session', minutes, ...base() });
+  },
+  /* Returns backend update-check JSON or null (no backend / offline). */
+  updateCheck: (version) =>
+    request(`/api/update-check?version=${encodeURIComponent(version || appVersion || '0.0.0')}`, { method: 'GET' }),
 };

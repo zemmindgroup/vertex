@@ -24,12 +24,33 @@
       "icon": "build/icon.png"
     },
     "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
-      "oneClick": false
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Vertex",
+      "artifactName": "VertexInstaller.exe",
+      "uninstallDisplayName": "Vertex",
+      "license": "build/license.txt",
+      "include": "build/installer.nsh",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
     },
     "productName": "Vertex",
     "win": {
-      "target": "portable",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
       "icon": "build/icon.ico",
       "extraResources": [
         {
@@ -46,7 +67,15 @@
     ],
     "portable": {
       "artifactName": "Vertex-Portable-${version}.exe"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "zemmindgroup",
+        "repo": "vertex",
+        "releaseType": "release"
+      }
+    ]
   },
   "description": "Vertex \u2014 desktop AI development agent. Bring your own API keys; no built-in AI.",
   "devDependencies": {
@@ -58,11 +87,15 @@
   "private": true,
   "scripts": {
     "build-renderer": "python3 scripts/build-renderer.py",
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/store.js && node --check src/providers.js && node --check src/files.js && node --check src/voice.js && node --check src/auth.js && node --check src/mcp.js && node --check src/telemetry.js && node --check renderer/adapter.js && node --check src/agent-tools.js && node --check src/agent-prompt.js && node --check src/chats.js && node --check src/terminal.js",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/store.js && node --check src/providers.js && node --check src/files.js && node --check src/voice.js && node --check src/auth.js && node --check src/mcp.js && node --check src/telemetry.js && node --check renderer/adapter.js && node --check src/agent-tools.js && node --check src/agent-prompt.js && node --check src/chats.js && node --check src/terminal.js && node --check src/updater.js && node --check backend/server.js",
     "dist": "electron-builder",
-    "dist:win": "electron-builder --win portable",
+    "dist:win": "electron-builder --win nsis",
     "start": "electron .",
-    "test": "node --test test/providers.test.js test/mcp.test.js test/agent-tools.test.js test/chats.test.js test/terminal.test.js"
+    "test": "node --test test/providers.test.js test/mcp.test.js test/agent-tools.test.js test/chats.test.js test/terminal.test.js test/backend.test.js",
+    "dist:win:portable": "electron-builder --win portable"
   },
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  }
 }

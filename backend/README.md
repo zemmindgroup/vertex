@@ -1,5 +1,26 @@
-# Vertex Backend (MongoDB analytics)
-Deploy on Render/Railway: root directory `backend`, start `npm start`.
-Environment variables: `MONGODB_URI` (Atlas connection string), optional `MONGODB_DB=vertex`.
-Collections: `users` (login info), `usage_events` (which API/MCP, minutes, chat titles only).
-Never send API keys or chat content here.
+# Vertex Backend (MongoDB analytics + update flag)
+
+Deploy on Railway/Render: root directory `backend`, start `npm start`.
+Environment variables (entered by the owner in the host dashboard only):
+`MONGODB_URI` (Atlas connection string), optional `MONGODB_DB=vertex`, `PORT`.
+The connection string must NEVER be in the desktop app or in GitHub.
+
+Endpoints:
+- `GET /health` — `{ ok, db }` (works even without DB configured)
+- `POST /api/login` — upserts `users` (id, name, email, picture, provider,
+  first/last seen, session count, app version, OS)
+- `POST /api/usage` — inserts `usage_events` (provider/model, MCP/tool,
+  session minutes, chat title only); session minutes add to
+  `users.totalUsageMinutes`
+- `GET /api/update-check?version=0.1.0` — reads latest `app_updates`
+  record; returns updateAvailable + downloadUrl when newer
+
+Collections: `users`, `usage_events`, `app_updates`
+(`{ version, downloadUrl, releaseNotes, mandatory, releaseDate }` —
+owner updates this one record to ship an update to all installs).
+
+Never send API keys, tokens, chat content, code or prompts here;
+the server strips forbidden fields recursively.
+
+In the app, set the backend URL via `VERTEX_BACKEND_URL` env or
+Settings `backendUrl`. Without it Vertex works fully offline.

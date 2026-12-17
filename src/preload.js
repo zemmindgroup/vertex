@@ -62,6 +62,12 @@ contextBridge.exposeInMainWorld('vertex', {
     openInExplorer: (path) => ipcRenderer.invoke('project:openInExplorer', { path }),
     revertChange: (change) => ipcRenderer.invoke('project:revertChange', change),
   },
+  updates: {
+    check: () => ipcRenderer.invoke('update:check'),
+    install: () => ipcRenderer.invoke('update:install'),
+    state: () => ipcRenderer.invoke('update:state'),
+    onEvent: (fn) => ipcRenderer.on('update:event', (_e, st) => fn(st)),
+  },
   shell: {
     openExternal: (url) => ipcRenderer.invoke('shell:openExternal', { url }),
   },

@@ -3049,5 +3049,61 @@
     });
   }).observe(document.body, { childList: true, subtree: true });
 
+
+  /* ---------- updates + privacy disclosure (Settings injection) ---------- */
+  let updateUiState = { status: 'idle' };
+  function updateStatusText(st, version) {
+    if (!st) return '';
+    if (st.status === 'downloading') return 'Downloading Vertex ' + (st.version || '') + '… ' + (st.progress || 0) + '%';
+    if (st.status === 'downloaded') return 'Vertex ' + (st.version || '') + ' is ready — restart to update.';
+    if (st.status === 'up-to-date') return 'Vertex ' + (version || st.version || '') + ' is up to date.';
+    if (st.status === 'error') return 'Update check failed: ' + (st.error || 'unknown error');
+    if (st.status === 'dev') return 'Updates are checked in the installed app.';
+    return 'Vertex ' + (version || '') + ' — updates check automatically.';
+  }
+  function injectUpdatePrivacyCard() {
+    if (document.getElementById('vxUpdatePrivacyCard')) return;
+    // Anchor: Settings General account row / any settings page container.
+    const anchor = [...document.querySelectorAll('.r-t')].find((el) => /Signed in|Vertex User/.test(el.textContent))
+      || document.querySelector('[data-settings-page], .settings-page, .set-body');
+    if (!anchor) return;
+    const host = anchor.closest('.set-card, .card, section') || anchor.parentElement;
+    if (!host || !host.parentElement) return;
+    const card = document.createElement('div');
+    card.id = 'vxUpdatePrivacyCard';
+    card.style.cssText = 'margin:16px 0;padding:16px;border:1px solid var(--border,#e5e5e5);border-radius:12px';
+    card.innerHTML = '<div class="r-t">Updates &amp; privacy</div>'
+      + '<div class="r-d" id="vxUpdateStatus">Checking update status…</div>'
+      + '<div style="display:flex;gap:8px;margin:10px 0">'
+      + '<button id="vxCheckUpdates" type="button">Check for updates</button>'
+      + '<button id="vxInstallUpdate" type="button" hidden>Restart to Update</button></div>'
+      + '<div class="r-d">Vertex collects limited usage data to improve the app: your login info '
+      + '(name, email, profile picture), which AI providers, models and MCP tools you use, how long '
+      + 'you use Vertex, and chat titles only. Your API keys, chat content, code and files never leave '
+      + 'this computer.</div>';
+    host.parentElement.insertBefore(card, host.nextSibling);
+    const statusEl = card.querySelector('#vxUpdateStatus');
+    const installBtn = card.querySelector('#vxInstallUpdate');
+    const paint = (st, version) => {
+      updateUiState = st || updateUiState;
+      statusEl.textContent = updateStatusText(updateUiState, version);
+      installBtn.hidden = updateUiState.status !== 'downloaded';
+    };
+    if (V.updates) {
+      V.updates.state().then((r) => paint(r.state, r.version)).catch(() => paint(null));
+      V.updates.onEvent((st) => paint(st));
+      card.querySelector('#vxCheckUpdates').addEventListener('click', async () => {
+        statusEl.textContent = 'Checking for updates…';
+        try { const r = await V.updates.check(); paint(r.state, r.version); }
+        catch (e) { statusEl.textContent = 'Update check failed: ' + errText(e); }
+      });
+      installBtn.addEventListener('click', () => V.updates.install().catch(() => {}));
+    } else {
+      statusEl.textContent = 'Updates are checked in the installed app.';
+    }
+  }
+  new MutationObserver(() => injectUpdatePrivacyCard())
+    .observe(document.body, { childList: true, subtree: true });
+
   loadState();
 })();

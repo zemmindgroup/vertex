@@ -1,63 +1,172 @@
 'use strict';
-/* Vertex backend: user info + usage analytics only.
+/* Vertex backend: analytics + update flag only.
    NEVER receives API keys or chat content. Chats stay on the user's
    computer; only chat titles may be sent. MongoDB connection string
-   comes from the MONGODB_URI environment variable on the host —
-   it is never inside the desktop app. */
+   comes from MONGODB_URI on the host — never inside the desktop app,
+   never committed to GitHub. */
 const http = require('http');
-const { MongoClient } = require('mongodb');
 
-const uri = process.env.MONGODB_URI;
-if (!uri) { console.error('MONGODB_URI env var missing'); process.exit(1); }
-const client = new MongoClient(uri);
-let db;
-async function ready() {
-  if (!db) { await client.connect(); db = client.db(process.env.MONGODB_DB || 'vertex'); }
-  return db;
+const FORBIDDEN = new Set([
+  'apikey', 'api_key', 'key', 'secret', 'password', 'passwd', 'content',
+  'messages', 'message', 'token', 'access_token', 'refresh_token',
+  'authorization', 'credential', 'credentials', 'prompt', 'code',
+]);
+
+function clean(value, depth = 0) {
+  if (depth > 4) return undefined;
+  if (typeof value === 'string') return value.slice(0, 500);
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null) return value;
+  if (Array.isArray(value)) return value.slice(0, 20).map((v) => clean(v, depth + 1)).filter((v) => v !== undefined);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN.has(k.toLowerCase())) continue;
+      const c = clean(v, depth + 1);
+      if (c !== undefined) out[k] = c;
+    }
+    return out;
+  }
+  return undefined;
 }
+
+function compareVersions(a, b) {
+  const pa = String(a || '0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) < (pb[i] || 0) ? -1 : 1;
+  }
+  return 0;
+}
+
 function send(res, code, obj) {
-  res.writeHead(code, { 'Content-Type': 'application/json' });
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(obj));
 }
-const FORBIDDEN = ['apiKey', 'api_key', 'key', 'secret', 'password', 'content', 'messages', 'token'];
-function clean(obj) {
-  if (!obj || typeof obj !== 'object') return {};
-  const out = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (FORBIDDEN.includes(k)) continue;
-    out[k] = typeof v === 'string' ? v.slice(0, 500) : v;
-  }
-  return out;
-}
-const server = http.createServer(async (req, res) => {
-  try {
-    if (req.url === '/health') return send(res, 200, { ok: true });
-    if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
     let body = '';
-    req.on('data', (c) => { body += c; if (body.length > 65536) req.destroy(); });
-    req.on('end', async () => {
-      try {
-        const data = JSON.parse(body || '{}');
-        const database = await ready();
-        if (req.url === '/api/login') {
-          const user = clean(data.user);
-          if (!user.email) return send(res, 400, { error: 'email required' });
-          await database.collection('users').updateOne(
-            { email: user.email },
-            { $set: { ...user, lastLoginAt: new Date() }, $setOnInsert: { firstLoginAt: new Date() } },
-            { upsert: true });
-          return send(res, 200, { ok: true });
-        }
-        if (req.url === '/api/usage') {
-          // { email, type: 'api'|'mcp'|'session', provider, model, mcp, minutes, chatTitle }
-          const ev = clean(data);
-          if (!ev.email || !ev.type) return send(res, 400, { error: 'email and type required' });
-          await database.collection('usage_events').insertOne({ ...ev, at: new Date() });
-          return send(res, 200, { ok: true });
-        }
-        return send(res, 404, { error: 'not found' });
-      } catch (e) { return send(res, 500, { error: String(e.message || e) }); }
+    req.on('data', (c) => {
+      body += c;
+      if (body.length > 65536) { reject(new Error('body too large')); req.destroy(); }
     });
-  } catch (e) { return send(res, 500, { error: String(e.message || e) }); }
-});
-server.listen(process.env.PORT || 3000, () => console.log('Vertex backend listening'));
+    req.on('end', () => {
+      try { resolve(body ? JSON.parse(body) : {}); } catch { reject(new Error('invalid JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+/* getDb: async () => db|null. Injectable for tests (in-memory fake). */
+function createServer(getDb) {
+  return http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      const db = await getDb().catch(() => null);
+
+      if (url.pathname === '/health' && req.method === 'GET') {
+        return send(res, 200, { ok: true, db: !!db, service: 'vertex-backend' });
+      }
+
+      if (url.pathname === '/api/update-check' && req.method === 'GET') {
+        const current = url.searchParams.get('version') || '0.0.0';
+        if (!db) return send(res, 200, { ok: true, db: false, updateAvailable: false, currentVersion: current });
+        const latest = await db.collection('app_updates')
+          .find({}).sort({ releaseDate: -1 }).limit(1).toArray()
+          .then((r) => r[0] || null).catch(() => null);
+        if (!latest || !latest.version || !latest.downloadUrl) {
+          return send(res, 200, { ok: true, db: true, updateAvailable: false, currentVersion: current });
+        }
+        const updateAvailable = compareVersions(current, latest.version) < 0;
+        return send(res, 200, {
+          ok: true, db: true, updateAvailable, currentVersion: current,
+          latestVersion: String(latest.version),
+          downloadUrl: updateAvailable ? String(latest.downloadUrl) : undefined,
+          releaseNotes: latest.releaseNotes ? String(latest.releaseNotes).slice(0, 2000) : '',
+          mandatory: !!latest.mandatory,
+          releaseDate: latest.releaseDate || null,
+        });
+      }
+
+      if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+      const data = clean(await readBody(req)) || {};
+      if (!db) return send(res, 503, { error: 'database not configured' });
+
+      if (url.pathname === '/api/login') {
+        const user = clean(data.user) || {};
+        const id = user.id || user.email;
+        if (!id) return send(res, 400, { error: 'user id or email required' });
+        const now = new Date();
+        await db.collection('users').updateOne(
+          { _id: String(id) },
+          {
+            $set: {
+              name: user.name || '', email: user.email || '',
+              picture: user.picture || user.avatarUrl || '',
+              provider: user.provider || data.provider || '',
+              appVersion: data.appVersion || user.appVersion || '',
+              os: data.os || user.os || '', lastSeenAt: now, lastLoginAt: now,
+            },
+            $setOnInsert: { firstSeenAt: now, totalUsageMinutes: 0 },
+            $inc: { sessionCount: 1 },
+          },
+          { upsert: true });
+        return send(res, 200, { ok: true });
+      }
+
+      if (url.pathname === '/api/usage') {
+        if (!data.type) return send(res, 400, { error: 'type required' });
+        const ev = {
+          userId: data.userId || data.email || '',
+          email: data.email || '', type: String(data.type).slice(0, 40),
+          provider: data.provider || '', model: data.model || '',
+          mcp: data.mcp || '', tool: data.tool || '',
+          chatTitle: data.chatTitle ? String(data.chatTitle).slice(0, 200) : '',
+          minutes: Math.max(0, Math.min(100000, Number(data.minutes) || 0)),
+          appVersion: data.appVersion || '', at: new Date(),
+        };
+        await db.collection('usage_events').insertOne(ev);
+        if (ev.minutes > 0 && (ev.userId || ev.email)) {
+          await db.collection('users').updateOne(
+            { _id: String(ev.userId || ev.email) },
+            { $inc: { totalUsageMinutes: ev.minutes }, $set: { lastSeenAt: new Date() } },
+            { upsert: true }).catch(() => {});
+        }
+        return send(res, 200, { ok: true });
+      }
+
+      return send(res, 404, { error: 'not found' });
+    } catch (e) {
+      return send(res, 500, { error: String((e && e.message) || e) });
+    }
+  });
+}
+
+async function connectDb() {
+  const uri = process.env.MONGODB_URI;
+  if (!uri) return null;
+  const { MongoClient } = require('mongodb');
+  const client = new MongoClient(uri, { serverSelectionTimeoutMS: 8000 });
+  await client.connect();
+  return client.db(process.env.MONGODB_DB || 'vertex');
+}
+
+if (require.main === module) {
+  let dbPromise = null;
+  const getDb = () => {
+    if (!dbPromise) {
+      dbPromise = connectDb().catch((e) => {
+        console.error('MongoDB connect failed:', e.message);
+        dbPromise = null;
+        return null;
+      });
+    }
+    return dbPromise;
+  };
+  const port = process.env.PORT || 3000;
+  createServer(getDb).listen(port, () => {
+    console.log(`Vertex backend listening on ${port} (db: ${process.env.MONGODB_URI ? 'configured' : 'not configured'})`);
+  });
+}
+
+module.exports = { createServer, clean, compareVersions };
