@@ -3,7 +3,7 @@
 // Chats/keys/settings always stay in %APPDATA%\Vertex and survive install,
 // update and uninstall. Silent mode (/S) is used by Vertex auto-update:
 // installs over the previous location and relaunches Vertex.
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, nativeImage } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
@@ -79,7 +79,15 @@ async function install(opts, onProgress) {
       .filter((c) => opts.contextMenu || !c[1].includes('\\shell\\Open with Vertex'));
     for (const c of cmds) await run('reg.exe', c);
     // Uninstaller = copy of this setup program, run with --uninstall.
-    try { fs.copyFileSync(process.execPath, path.join(dest, 'Uninstall Vertex.exe')); } catch { /* portable temp exe */ }
+    // Grey-background V icon next to the program: shortcuts, Explorer menu
+    // and Settings > Apps all point at it, so the icon is right everywhere.
+    try {
+      const img = nativeImage.createFromPath(path.join(__dirname, 'assets', 'logo.png')).resize({ width: 256, height: 256 });
+      fs.writeFileSync(path.join(dest, 'Vertex.ico'), core.pngToIco(img.toPNG(), 256));
+    } catch { /* icon optional */ }
+    // Uninstaller = copy of this setup program (the original portable file,
+    // not the extracted temp exe), run with --uninstall.
+    try { fs.copyFileSync(process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, path.join(dest, 'Uninstall Vertex.exe')); } catch { /* portable temp exe */ }
     if (opts.addToPath) {
       await ps(`$p=[Environment]::GetEnvironmentVariable('Path','User'); if(($p -split ';') -notcontains '${dest.replace(/'/g, "''")}'){[Environment]::SetEnvironmentVariable('Path',($p.TrimEnd(';')+';${dest.replace(/'/g, "''")}'),'User')}`);
     }
@@ -94,13 +102,11 @@ async function uninstall() {
   const dest = previousDest() || path.dirname(process.execPath);
   if (process.platform === 'win32') {
     await run('taskkill.exe', ['/IM', 'Vertex.exe', '/F']);
-    for (const key of [
-      'HKCU\\Software\\Classes\\*\\shell\\Open with Vertex',
-      'HKCU\\Software\\Classes\\Directory\\shell\\Open with Vertex',
-      'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex',
-    ]) await run('reg.exe', ['delete', key, '/f']);
+    for (const key of core.UNINSTALL_KEYS) await run('reg.exe', ['delete', key, '/f']);
+    await ps(core.removeFromPathScript(dest));
     await ps(`Remove-Item "$([Environment]::GetFolderPath('Desktop'))\\Vertex.lnk" -Force -ErrorAction SilentlyContinue; Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Vertex') -Recurse -Force -ErrorAction SilentlyContinue`);
   }
+  try { fs.rmSync(path.join(DATA_DIR, 'install.json'), { force: true }); } catch { /* keep data */ }
   // Remove program files only. %APPDATA%\Vertex (chats/keys) is kept.
   const self = process.execPath;
   for (const e of fs.readdirSync(dest)) {
@@ -119,7 +125,21 @@ function launchVertex(dest) {
 }
 
 app.whenReady().then(async () => {
-  if (args.uninstall) { try { await uninstall(); } catch { /* best effort */ } app.quit(); return; }
+  if (process.platform === 'win32') app.setAppUserModelId('com.vertex.setup');
+  if (args.uninstall) {
+    if (!args.silent) {
+      const r = await dialog.showMessageBox({
+        type: 'question', title: 'Uninstall Vertex', icon: path.join(__dirname, 'assets', 'logo.png'),
+        message: 'Remove Vertex from this computer?',
+        detail: 'Program files, shortcuts and the Explorer menu will be removed. Your chats, API keys and settings in %APPDATA%\\Vertex will be kept.',
+        buttons: ['Uninstall', 'Cancel'], defaultId: 0, cancelId: 1,
+      });
+      if (r.response !== 0) { app.quit(); return; }
+    }
+    try { await uninstall(); } catch { /* best effort */ }
+    if (!args.silent) await dialog.showMessageBox({ type: 'info', title: 'Uninstall Vertex', icon: path.join(__dirname, 'assets', 'logo.png'), message: 'Vertex has been removed.', detail: 'Your chats, keys and settings were kept in %APPDATA%\\Vertex.', buttons: ['OK'] });
+    app.quit(); return;
+  }
   if (args.silent) {
     const dest = args.dir || previousDest() || core.defaultInstallDir(process.env);
     try {

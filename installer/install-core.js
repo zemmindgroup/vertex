@@ -46,20 +46,23 @@ function formatBytes(n) {
 function registryCommands(dest, version) {
   const exe = path.win32.join(dest, 'Vertex.exe');
   const unins = path.win32.join(dest, 'Uninstall Vertex.exe');
+  const icon = path.win32.join(dest, 'Vertex.ico');
   const q = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
   return [
     ['add', 'HKCU\\Software\\Classes\\*\\shell\\Open with Vertex', '/ve', '/d', 'Open with Vertex', '/f'],
-    ['add', 'HKCU\\Software\\Classes\\*\\shell\\Open with Vertex', '/v', 'Icon', '/d', exe, '/f'],
+    ['add', 'HKCU\\Software\\Classes\\*\\shell\\Open with Vertex', '/v', 'Icon', '/d', icon, '/f'],
     ['add', 'HKCU\\Software\\Classes\\*\\shell\\Open with Vertex\\command', '/ve', '/d', `${q(exe)} "%1"`, '/f'],
     ['add', 'HKCU\\Software\\Classes\\Directory\\shell\\Open with Vertex', '/ve', '/d', 'Open with Vertex', '/f'],
-    ['add', 'HKCU\\Software\\Classes\\Directory\\shell\\Open with Vertex', '/v', 'Icon', '/d', exe, '/f'],
+    ['add', 'HKCU\\Software\\Classes\\Directory\\shell\\Open with Vertex', '/v', 'Icon', '/d', icon, '/f'],
     ['add', 'HKCU\\Software\\Classes\\Directory\\shell\\Open with Vertex\\command', '/ve', '/d', `${q(exe)} "%1"`, '/f'],
     ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'DisplayName', '/d', 'Vertex', '/f'],
     ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'DisplayVersion', '/d', version || '0.1.0', '/f'],
     ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'Publisher', '/d', 'Vertex', '/f'],
     ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'InstallLocation', '/d', dest, '/f'],
-    ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'DisplayIcon', '/d', exe, '/f'],
+    ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'DisplayIcon', '/d', icon, '/f'],
     ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'UninstallString', '/d', `${q(unins)} --uninstall`, '/f'],
+    ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'QuietUninstallString', '/d', `${q(unins)} --uninstall --silent`, '/f'],
+    ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'EstimatedSize', '/t', 'REG_DWORD', '/d', '650000', '/f'],
     ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'NoModify', '/t', 'REG_DWORD', '/d', '1', '/f'],
     ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex', '/v', 'NoRepair', '/t', 'REG_DWORD', '/d', '1', '/f'],
   ];
@@ -68,10 +71,28 @@ function registryCommands(dest, version) {
 function shortcutScript(dest, desktop, startMenu) {
   const exe = path.win32.join(dest, 'Vertex.exe');
   const lines = ['$s = New-Object -ComObject WScript.Shell'];
-  const mk = (where) => ` $l = $s.CreateShortcut("${where}"); $l.TargetPath = "${exe}"; $l.WorkingDirectory = "${dest}"; $l.IconLocation = "${exe}"; $l.Description = "Vertex"; $l.Save();`;
+  const mk = (where) => ` $l = $s.CreateShortcut("${where}"); $l.TargetPath = "${exe}"; $l.WorkingDirectory = "${dest}"; $l.IconLocation = "${dest}\\Vertex.ico"; $l.Description = "Vertex"; $l.Save();`;
   if (desktop) lines.push(`$d = [Environment]::GetFolderPath('Desktop');` + mk('$d\\Vertex.lnk'.replace('$d', '$d')));
   if (startMenu) lines.push(`$m = Join-Path ([Environment]::GetFolderPath('Programs')) 'Vertex'; New-Item -ItemType Directory -Force $m | Out-Null;` + mk('$m\\Vertex.lnk'));
   return lines.join('\n');
 }
 
-module.exports = { parseArgs, defaultInstallDir, dataDir, validateDest, formatBytes, registryCommands, shortcutScript };
+function removeFromPathScript(dest) {
+  const d = String(dest).replace(/'/g, "''");
+  return `$p=[Environment]::GetEnvironmentVariable('Path','User'); if($p){$n=(($p -split ';') | Where-Object { $_ -and $_ -ne '${d}' }) -join ';'; [Environment]::SetEnvironmentVariable('Path',$n,'User')}`;
+}
+const UNINSTALL_KEYS = [
+  'HKCU\\Software\\Classes\\*\\shell\\Open with Vertex',
+  'HKCU\\Software\\Classes\\Directory\\shell\\Open with Vertex',
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vertex',
+];
+// Wrap a PNG in an .ico container (Vista+ PNG-compressed icon entry).
+function pngToIco(png, size) {
+  const head = Buffer.alloc(6); head.writeUInt16LE(0, 0); head.writeUInt16LE(1, 2); head.writeUInt16LE(1, 4);
+  const entry = Buffer.alloc(16);
+  entry[0] = size >= 256 ? 0 : size; entry[1] = size >= 256 ? 0 : size;
+  entry.writeUInt16LE(1, 4); entry.writeUInt16LE(32, 6);
+  entry.writeUInt32LE(png.length, 8); entry.writeUInt32LE(22, 12);
+  return Buffer.concat([head, entry, png]);
+}
+module.exports = { parseArgs, pngToIco, defaultInstallDir, dataDir, validateDest, formatBytes, registryCommands, shortcutScript, removeFromPathScript, UNINSTALL_KEYS };

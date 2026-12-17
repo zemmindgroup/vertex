@@ -26,3 +26,18 @@ test('registry commands point at chosen dest', () => {
   assert.match(cmds, /Open with Vertex/);
   assert.match(cmds, /Uninstall Vertex\.exe.*--uninstall/);
 });
+test('grey icon used for shortcuts/registry, uninstaller complete', () => {
+  const cmds = core.registryCommands('D:\\Vertex', '0.1.0').flat().join(' ');
+  assert.match(cmds, /DisplayIcon \/d D:\\Vertex\\Vertex\.ico/);
+  assert.match(cmds, /QuietUninstallString/);
+  assert.match(core.shortcutScript('D:\\Vertex', true, true), /Vertex\.ico/);
+  assert.match(core.removeFromPathScript('D:\\Vertex'), /SetEnvironmentVariable\('Path'/);
+  assert.equal(core.UNINSTALL_KEYS.length, 3);
+});
+test('installer renderer script parses (Next button works)', () => {
+  const fs = require('fs');
+  const html = fs.readFileSync(__dirname + '/../installer/renderer/index.html', 'utf8');
+  const js = html.match(/<script>([\s\S]*)<\/script>/)[1];
+  new Function(js); // throws on syntax error like missing async
+  assert.match(js, /async function browse/);
+});
