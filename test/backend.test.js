@@ -114,3 +114,67 @@ test('update-check reads app_updates flag', async () => {
     assert.strictEqual(cur.downloadUrl, undefined);
   });
 });
+
+/* --- Vercel serverless handler (backend/api/index.js path) --- */
+const { createHandler } = require('../backend/server');
+const { Readable } = require('stream');
+
+function mockReqRes(method, url, body) {
+  const req = Readable.from(body ? [JSON.stringify(body)] : []);
+  req.method = method; req.url = url; req.headers = {};
+  const res = {
+    statusCode: 0, headers: {}, body: '',
+    writeHead(code, headers) { this.statusCode = code; this.headers = headers; },
+    end(chunk) { this.body = chunk || ''; },
+  };
+  return { req, res };
+}
+
+test('serverless handler: health, login, usage, update-check', async () => {
+  const db = fakeDb({
+    app_updates: [{
+      version: '0.2.0', downloadUrl: 'https://example.com/VertexInstaller.exe',
+      releaseNotes: 'New', mandatory: true, releaseDate: new Date(),
+    }],
+  });
+  const handler = createHandler(async () => db);
+
+  let { req, res } = mockReqRes('GET', '/health');
+  await handler(req, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.deepStrictEqual(JSON.parse(res.body), { ok: true, db: true, service: 'vertex-backend' });
+
+  ({ req, res } = mockReqRes('GET', '/'));
+  await handler(req, res);
+  assert.strictEqual(JSON.parse(res.body).ok, true);
+
+  ({ req, res } = mockReqRes('POST', '/api/login', {
+    user: { id: 'u9', email: 'v@example.com', provider: 'github', apiKey: 'SECRET' },
+  }));
+  await handler(req, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(db._data.users[0].email, 'v@example.com');
+  assert.ok(!JSON.stringify(db._data).includes('SECRET'));
+
+  // Vercel pre-parsed body shape (req.body object, empty stream)
+  ({ req, res } = mockReqRes('POST', '/api/usage'));
+  req.body = { userId: 'u9', type: 'mcp', mcp: 'notion', tool: 'search', chatTitle: 'T', token: 'SECRET2' };
+  await handler(req, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(db._data.usage_events[0].mcp, 'notion');
+  assert.ok(!JSON.stringify(db._data).includes('SECRET2'));
+
+  ({ req, res } = mockReqRes('GET', '/api/update-check?version=0.1.0'));
+  await handler(req, res);
+  const u = JSON.parse(res.body);
+  assert.strictEqual(u.updateAvailable, true);
+  assert.strictEqual(u.mandatory, true);
+  assert.ok(u.downloadUrl.endsWith('VertexInstaller.exe'));
+});
+
+test('serverless handler: no-db graceful (missing MONGODB_URI)', async () => {
+  const handler = createHandler(async () => null);
+  const { req, res } = mockReqRes('GET', '/health');
+  await handler(req, res);
+  assert.deepStrictEqual(JSON.parse(res.body), { ok: true, db: false, service: 'vertex-backend' });
+});

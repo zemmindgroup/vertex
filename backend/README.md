@@ -1,6 +1,8 @@
 # Vertex Backend (MongoDB analytics + update flag)
 
-Deploy on Railway/Render: root directory `backend`, start `npm start`.
+Deploy on Vercel (serverless, no card): import repo, Root Directory `backend`,
+Framework Preset `Other`, no build command; `vercel.json` rewrites all routes
+to `api/index.js`. Or Railway/Render: root directory `backend`, start `npm start`.
 Environment variables (entered by the owner in the host dashboard only):
 `MONGODB_URI` (Atlas connection string), optional `MONGODB_DB=vertex`, `PORT`.
 The connection string must NEVER be in the desktop app or in GitHub.

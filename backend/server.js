@@ -44,6 +44,12 @@ function send(res, code, obj) {
 }
 
 function readBody(req) {
+  // Vercel's Node runtime may pre-parse JSON bodies into req.body.
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === 'object') return Promise.resolve(req.body);
+    try { return Promise.resolve(req.body ? JSON.parse(req.body) : {}); }
+    catch { return Promise.reject(new Error('invalid JSON')); }
+  }
   return new Promise((resolve, reject) => {
     let body = '';
     req.on('data', (c) => {
@@ -57,14 +63,15 @@ function readBody(req) {
   });
 }
 
-/* getDb: async () => db|null. Injectable for tests (in-memory fake). */
-function createServer(getDb) {
-  return http.createServer(async (req, res) => {
+/* getDb: async () => db|null. Injectable for tests (in-memory fake).
+   handleRequest is shared by the long-running server (local/Render)
+   and the Vercel serverless function (backend/api/index.js). */
+async function handleRequest(req, res, getDb) {
     try {
       const url = new URL(req.url, 'http://localhost');
       const db = await getDb().catch(() => null);
 
-      if (url.pathname === '/health' && req.method === 'GET') {
+      if ((url.pathname === '/health' || url.pathname === '/') && req.method === 'GET') {
         return send(res, 200, { ok: true, db: !!db, service: 'vertex-backend' });
       }
 
@@ -139,7 +146,15 @@ function createServer(getDb) {
     } catch (e) {
       return send(res, 500, { error: String((e && e.message) || e) });
     }
-  });
+}
+
+function createServer(getDb) {
+  return http.createServer((req, res) => handleRequest(req, res, getDb));
+}
+
+/* Serverless handler factory: (req, res) => Promise<void>. */
+function createHandler(getDb) {
+  return (req, res) => handleRequest(req, res, getDb);
 }
 
 async function connectDb() {
@@ -151,22 +166,24 @@ async function connectDb() {
   return client.db(process.env.MONGODB_DB || 'vertex');
 }
 
+/* Cached across warm serverless invocations (global survives reuse). */
+function getDbCached() {
+  if (!global.__vertexDbPromise) {
+    global.__vertexDbPromise = connectDb().catch((e) => {
+      console.error('MongoDB connect failed:', e.message);
+      global.__vertexDbPromise = null;
+      return null;
+    });
+  }
+  return global.__vertexDbPromise;
+}
+
 if (require.main === module) {
-  let dbPromise = null;
-  const getDb = () => {
-    if (!dbPromise) {
-      dbPromise = connectDb().catch((e) => {
-        console.error('MongoDB connect failed:', e.message);
-        dbPromise = null;
-        return null;
-      });
-    }
-    return dbPromise;
-  };
+  const getDb = getDbCached;
   const port = process.env.PORT || 3000;
   createServer(getDb).listen(port, () => {
     console.log(`Vertex backend listening on ${port} (db: ${process.env.MONGODB_URI ? 'configured' : 'not configured'})`);
   });
 }
 
-module.exports = { createServer, clean, compareVersions };
+module.exports = { createServer, createHandler, handleRequest, getDbCached, clean, compareVersions };
