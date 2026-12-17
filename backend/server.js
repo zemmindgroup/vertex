@@ -186,4 +186,15 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createServer, createHandler, handleRequest, getDbCached, clean, compareVersions };
+/* Vercel picks this file as the root entrypoint ("Using server.js as
+   the root entrypoint"), so the module itself must be the request
+   handler. Named helpers are attached for tests / api/index.js.
+   Listening only happens when run directly (node server.js). */
+const handler = createHandler(getDbCached);
+handler.createServer = createServer;
+handler.createHandler = createHandler;
+handler.handleRequest = handleRequest;
+handler.getDbCached = getDbCached;
+handler.clean = clean;
+handler.compareVersions = compareVersions;
+module.exports = handler;
