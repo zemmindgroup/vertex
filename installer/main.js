@@ -4,7 +4,10 @@
 // update and uninstall. Silent mode (/S) is used by Vertex auto-update:
 // installs over the previous location and relaunches Vertex.
 const { app, BrowserWindow, ipcMain, dialog, nativeImage } = require('electron');
-const fs = require('fs');
+// original-fs bypasses Electron's asar patching: with plain fs, copying the
+// payload's resources/app.asar fails ENOENT because Electron treats .asar
+// files as directories. This was the 27% install failure.
+let fs; try { fs = require('original-fs'); } catch { fs = require('fs'); }
 const path = require('path');
 const { spawn, execFile } = require('child_process');
 const core = require('./install-core');
@@ -38,14 +41,7 @@ function ps(script) {
   return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script]);
 }
 
-function listFiles(dir, base = dir, out = []) {
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) listFiles(p, base, out);
-    else out.push({ src: p, rel: path.relative(base, p), size: fs.statSync(p).size });
-  }
-  return out;
-}
+const listFiles = (dir) => core.listFiles(fs, dir);
 
 async function install(opts, onProgress) {
   const dest = String(opts.dest || '').trim();
