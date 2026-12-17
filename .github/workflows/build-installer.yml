@@ -1,0 +1,60 @@
+name: Build Vertex Installer
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: npm install
+      - name: Restore icon files
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes('build/icon.png', [Convert]::FromBase64String((Get-Content build/icon.png.b64 -Raw)))
+          [IO.File]::WriteAllBytes('build/icon.ico', [Convert]::FromBase64String((Get-Content build/icon.ico.b64 -Raw)))
+      - name: Download Whisper (Windows binary + base model)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/whisper/win | Out-Null
+          Invoke-WebRequest https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.2/whisper-bin-x64.zip -OutFile whisper.zip
+          Expand-Archive whisper.zip -DestinationPath whisper-tmp -Force
+          Copy-Item whisper-tmp/Release/* build/whisper/win/ -Recurse -Force
+          [IO.File]::WriteAllBytes('installer/assets/logo.png', [Convert]::FromBase64String((Get-Content installer/assets/logo.png.b64 -Raw)))
+          Invoke-WebRequest https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin -OutFile build/whisper/ggml-base.bin
+      - name: Write Google OAuth config from secrets
+        shell: pwsh
+        env:
+          CID: ${{ secrets.VERTEX_GOOGLE_CLIENT_ID }}
+          CSECRET: ${{ secrets.VERTEX_GOOGLE_CLIENT_SECRET }}
+        run: |
+          $cfg = @{ installed = @{ client_id = $env:CID; client_secret = $env:CSECRET } } | ConvertTo-Json
+          Set-Content -Path src/google-oauth.json -Value $cfg
+      - name: Test
+        run: npm test
+      - name: Build Vertex app (win-unpacked payload)
+        run: npx electron-builder --win dir --publish never
+      - name: Stage payload into custom installer
+        run: node scripts/stage-installer-payload.js
+      - name: Build custom VertexInstaller.exe
+        run: |
+          npm --prefix installer install
+          npm --prefix installer run dist:win
+      - name: Upload VertexInstaller.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VertexInstaller
+          path: installer/dist/VertexInstaller.exe
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create $env:GITHUB_REF_NAME installer/dist/VertexInstaller.exe --title "Vertex $env:GITHUB_REF_NAME" --notes "VertexInstaller.exe - custom Vertex setup. Chats and keys stay in %APPDATA%\Vertex."
