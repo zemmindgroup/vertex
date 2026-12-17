@@ -1,3 +1,4 @@
+const fs = require('fs');
 const { test } = require('node:test');
 const assert = require('node:assert');
 const core = require('../installer/install-core');
@@ -40,4 +41,21 @@ test('installer renderer script parses (Next button works)', () => {
   const js = html.match(/<script>([\s\S]*)<\/script>/)[1];
   new Function(js); // throws on syntax error like missing async
   assert.match(js, /async function browse/);
+});
+
+test('payload listing treats resources/app.asar as a file (27% ENOENT regression)', () => {
+  const os = require('os');
+  const dir = fs.mkdtempSync(os.tmpdir() + '/vx-payload-');
+  fs.mkdirSync(dir + '/resources', { recursive: true });
+  fs.writeFileSync(dir + '/Vertex.exe', 'exe');
+  fs.writeFileSync(dir + '/resources/app.asar', 'asar-bytes');
+  const files = core.listFiles(fs, dir);
+  const rels = files.map(f => f.rel.replace(/\\/g, '/')).sort();
+  assert.deepEqual(rels, ['Vertex.exe', 'resources/app.asar']);
+  const dest = dir + '-out'; fs.mkdirSync(dest + '/resources', { recursive: true });
+  for (const f of files) fs.copyFileSync(f.src, dest + '/' + f.rel);
+  assert.equal(fs.readFileSync(dest + '/resources/app.asar', 'utf8'), 'asar-bytes');
+  // main.js must use original-fs so Electron does not intercept .asar
+  const main = fs.readFileSync(__dirname + '/../installer/main.js', 'utf8');
+  assert.match(main, /original-fs/);
 });
