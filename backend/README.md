@@ -27,3 +27,12 @@ the server strips forbidden fields recursively.
 The app defaults to `https://vertex-backend-xi.vercel.app`
 (overridable via `VERTEX_BACKEND_URL` env or Settings `backendUrl`).
 If the backend is unreachable Vertex works fully offline.
+
+## Admin / stats / feedback / updates
+Set `ADMIN_TOKEN` in Vercel env (owner only, never in app/chat). Send header `x-admin-token: <token>`.
+- `GET /api/stats` — users, downloads (website + first_run), usage, feedback good/bad + recent comments, latest update.
+- `POST /api/admin/clear-users` — deletes users + usage_events (fresh login).
+- `POST /api/admin/set-update` — body `{"version":"0.1.1","releaseNotes":"...","mandatory":false}`; downloadUrl defaults to GitHub Releases latest VertexInstaller.exe.
+- `POST /api/feedback` — thumbs good/bad + comment (chat title only, never content).
+- `POST /api/download` — website download counter.
+Collections are created automatically on first write; if not visible in Atlas, refresh Browse Collections, database `vertex`.

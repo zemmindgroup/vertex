@@ -49,8 +49,8 @@ contextBridge.exposeInMainWorld('vertex', {
     setPinned: (id, pinned) => ipcRenderer.invoke('chats:setPinned', { id, pinned }),
     deleteConversation: (id) => ipcRenderer.invoke('chats:deleteConversation', { id }),
     appendMessage: (id, message) => ipcRenderer.invoke('chats:appendMessage', { id, message }),
-    setMessageFeedback: (id, index, feedback) =>
-      ipcRenderer.invoke('chats:setMessageFeedback', { id, index, feedback }),
+    setMessageFeedback: (id, index, feedback, comment) =>
+      ipcRenderer.invoke('chats:setMessageFeedback', { id, index, feedback, comment }),
   },
   project: {
     setPath: (path) => ipcRenderer.invoke('project:setPath', { path }),

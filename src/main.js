@@ -488,10 +488,10 @@ function registerIpc() {
   ipcMain.handle('chats:setPinned', (_e, { id, pinned } = {}) => chatStore.setPinned(id, pinned));
   ipcMain.handle('chats:deleteConversation', (_e, { id } = {}) => chatStore.deleteConversation(id));
   ipcMain.handle('chats:appendMessage', (_e, { id, message } = {}) => chatStore.appendMessage(id, message));
-  ipcMain.handle('chats:setMessageFeedback', (_e, { id, index, feedback } = {}) => {
+  ipcMain.handle('chats:setMessageFeedback', (_e, { id, index, feedback, comment } = {}) => {
     const updated = chatStore.setMessageFeedback(id, index, feedback);
     const login = store.getLogin() || {};
-    if (feedback) telemetry.usage({ email: login.email || '', type: 'feedback', value: feedback });
+    if (feedback || comment) telemetry.feedback({ email: login.email || '', userId: login.id || login.email || '', rating: feedback === 'up' ? 'good' : feedback === 'down' ? 'bad' : '', comment: String(comment || '').slice(0, 1000) });
     return updated;
   });
   ipcMain.handle('project:setPath', (_e, { path: root } = {}) => {
@@ -695,6 +695,7 @@ app.whenReady().then(() => {
     },
   });
   telemetry.configure((store.getSettings() || {}).backendUrl, app.getVersion());
+  if (!(store.getSettings() || {}).firstRunReported) { telemetry.usage({ type: 'first_run' }); store.setSettings({ firstRunReported: true }); }
   applySystemAppSettings(store.getSettings() || {});
   mcp = createMcpManager({
     store,

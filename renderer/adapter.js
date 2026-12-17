@@ -1113,6 +1113,16 @@
       copyTextReal(raw !== undefined ? raw : (msgEl ? msgEl.innerText : ''), copyMsgBtn, 'Response copied');
       return;
     }
+    const cBtn = ev.target.closest('[data-msg-comment]');
+    if (cBtn) {
+      const comment = window.prompt('Your feedback about this response:');
+      if (comment && currentConvId && V.chats && V.chats.setMessageFeedback) {
+        const bar = cBtn.closest('.msg-actions'); const wrap = cBtn.closest('.agent-reply-wrap'); const msgIdx = wrap && wrap.dataset.msgIndex !== undefined ? Number(wrap.dataset.msgIndex) : -1;
+        const on = bar && bar.querySelector('[data-msg-fb].on');
+        V.chats.setMessageFeedback(currentConvId, msgIdx, on ? on.getAttribute('data-msg-fb') : null, comment).catch(() => {});
+      }
+      return;
+    }
     const fbBtn = ev.target.closest('[data-msg-fb]');
     if (fbBtn) {
       ev.preventDefault(); ev.stopPropagation();
@@ -1325,6 +1335,7 @@
       + '<button type="button" aria-label="Copy response" data-tip="Copy" data-copy-msg data-copy-raw="' + esc(rawText) + '"><span class="ms">content_copy</span></button>'
       + '<button type="button" class="' + (feedback === 'up' ? 'on' : '') + '" aria-label="Good response" data-tip="Good response" data-msg-fb="up"><span class="ms">thumb_up</span></button>'
       + '<button type="button" class="' + (feedback === 'down' ? 'on' : '') + '" aria-label="Bad response" data-tip="Bad response" data-msg-fb="down"><span class="ms">thumb_down</span></button>'
+      + '<button type="button" aria-label="Add comment" data-tip="Add comment" data-msg-comment="1"><span class="ms">rate_review</span></button>'
       + '</div></div>';
   }
   function userMsgBlockHTML(rawText) {

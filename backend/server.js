@@ -38,6 +38,14 @@ function compareVersions(a, b) {
   return 0;
 }
 
+const crypto = require('crypto');
+const RELEASE_URL = 'https://github.com/zemmindgroup/vertex/releases/download/latest/VertexInstaller.exe';
+function isAdmin(req) {
+  const expected = process.env.ADMIN_TOKEN || '';
+  const got = String((req.headers && (req.headers['x-admin-token'] || req.headers['X-Admin-Token'])) || '');
+  if (!expected || !got || expected.length !== got.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(got));
+}
 function send(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(obj));
@@ -95,6 +103,20 @@ async function handleRequest(req, res, getDb) {
         });
       }
 
+      if (url.pathname === '/api/stats' && req.method === 'GET') {
+        if (!isAdmin(req)) return send(res, 401, { error: 'admin token required (set ADMIN_TOKEN in Vercel, send x-admin-token header)' });
+        if (!db) return send(res, 503, { error: 'database not configured' });
+        const count = async (c, q) => { try { return await db.collection(c).countDocuments(q || {}); } catch { return 0; } };
+        const users = await count('users');
+        const downloads = await count('downloads') + await count('usage_events', { type: { $in: ['download', 'install', 'first_run'] } });
+        const usageEvents = await count('usage_events');
+        const feedbackGood = await count('feedback', { rating: 'good' });
+        const feedbackBad = await count('feedback', { rating: 'bad' });
+        const recentFeedback = await db.collection('feedback').find({}).sort({ at: -1 }).limit(10).toArray().then(r => r.map(f => ({ rating: f.rating, comment: f.comment || '', chatTitle: f.chatTitle || '', model: f.model || '', at: f.at }))).catch(() => []);
+        const latest = await db.collection('app_updates').find({}).sort({ releaseDate: -1 }).limit(1).toArray().then(r => r[0] || null).catch(() => null);
+        return send(res, 200, { ok: true, users, downloads, usageEvents, feedback: { good: feedbackGood, bad: feedbackBad, recent: recentFeedback }, latestUpdate: latest ? { version: latest.version, downloadUrl: latest.downloadUrl, mandatory: !!latest.mandatory } : null });
+      }
+
       if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
       const data = clean(await readBody(req)) || {};
       if (!db) return send(res, 503, { error: 'database not configured' });
@@ -140,6 +162,35 @@ async function handleRequest(req, res, getDb) {
             { upsert: true }).catch(() => {});
         }
         return send(res, 200, { ok: true });
+      }
+
+      if (url.pathname === '/api/feedback') {
+        const rating = data.rating === 'good' || data.feedback === 'up' ? 'good' : data.rating === 'bad' || data.feedback === 'down' ? 'bad' : '';
+        if (!rating && !data.comment) return send(res, 400, { error: 'rating good/bad or comment required' });
+        await db.collection('feedback').insertOne({ userId: data.userId || '', email: data.email || '', rating, comment: String(data.comment || '').slice(0, 1000), chatTitle: String(data.chatTitle || '').slice(0, 200), provider: data.provider || '', model: data.model || '', appVersion: data.appVersion || '', at: new Date() });
+        return send(res, 200, { ok: true });
+      }
+      if (url.pathname === '/api/download') {
+        await db.collection('downloads').insertOne({ appVersion: data.appVersion || '', os: data.os || '', source: String(data.source || 'website').slice(0, 40), at: new Date() });
+        return send(res, 200, { ok: true });
+      }
+
+      if (url.pathname.startsWith('/api/admin/')) {
+        if (!isAdmin(req)) return send(res, 401, { error: 'admin token required (set ADMIN_TOKEN in Vercel, send x-admin-token header)' });
+        if (url.pathname === '/api/admin/clear-users') {
+          const u = await db.collection('users').deleteMany({});
+          let ev = { deletedCount: 0 };
+          if (!data.keepUsage) ev = await db.collection('usage_events').deleteMany({});
+          return send(res, 200, { ok: true, deletedUsers: u.deletedCount || 0, deletedUsageEvents: ev.deletedCount || 0 });
+        }
+        if (url.pathname === '/api/admin/set-update') {
+          const version = String(data.version || '').replace(/^v/i, '');
+          if (!/^\d+\.\d+\.\d+$/.test(version)) return send(res, 400, { error: 'version like 0.1.1 required' });
+          const doc = { version, downloadUrl: String(data.downloadUrl || RELEASE_URL).slice(0, 500), releaseNotes: String(data.releaseNotes || '').slice(0, 2000), mandatory: !!data.mandatory, releaseDate: new Date() };
+          await db.collection('app_updates').updateOne({ _id: 'latest' }, { $set: doc }, { upsert: true });
+          return send(res, 200, { ok: true, ...doc });
+        }
+        return send(res, 404, { error: 'not found' });
       }
 
       return send(res, 404, { error: 'not found' });
