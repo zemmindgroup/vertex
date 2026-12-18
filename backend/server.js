@@ -40,12 +40,20 @@ function compareVersions(a, b) {
 
 const crypto = require('crypto');
 const RELEASE_URL = 'https://github.com/zemmindgroup/vertex/releases/download/latest/VertexInstaller.exe';
-function isAdmin(req) {
-  const expected = process.env.ADMIN_TOKEN || '';
-  const got = String((req.headers && (req.headers['x-admin-token'] || req.headers['X-Admin-Token'])) || '');
-  if (!expected || !got || expected.length !== got.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(got));
+function adminToken(req){return String((req.headers&&(req.headers['x-admin-token']||req.headers['X-Admin-Token']))||'')}
+function isMasterAdmin(req){const e=process.env.ADMIN_TOKEN||'',g=adminToken(req);return !!e&&!!g&&e.length===g.length&&crypto.timingSafeEqual(Buffer.from(e),Buffer.from(g))}
+const ROLES=['admin','editor','viewer'];
+const PERMISSIONS={admin:['view','publish','upload','delete_files','clear_users','manage_admins'],editor:['view','publish','upload'],viewer:['view']};
+const tokenHash=t=>crypto.createHash('sha256').update(String(t)).digest('hex');
+async function authContext(req,db){
+ if(isMasterAdmin(req))return{id:'owner',name:'Owner',email:'',role:'admin',master:true,permissions:PERMISSIONS.admin};
+ const got=adminToken(req);if(!got||!db)return null;
+ const rows=await db.collection('admin_users').find({tokenHash:tokenHash(got)}).limit(1).toArray().catch(()=>[]);
+ const u=rows[0];if(!u||u.active===false||!ROLES.includes(u.role))return null;
+ return{id:String(u._id),name:u.name||'',email:u.email||'',role:u.role,master:false,permissions:PERMISSIONS[u.role]};
 }
+const can=(ctx,perm)=>!!ctx&&ctx.permissions.includes(perm);
+const publicAdmin=u=>({id:String(u._id),name:u.name||'',email:u.email||'',role:u.role,active:u.active!==false,createdAt:u.createdAt||null,lastSeenAt:u.lastSeenAt||null});
 /* CORS: the admin panel runs in a browser on another origin. Auth is a
    header token (x-admin-token), no cookies, so '*' is safe here. */
 const CORS_HEADERS = {
@@ -121,8 +129,12 @@ async function handleRequest(req, res, getDb) {
         });
       }
 
+      if (url.pathname === '/api/admin/me' && req.method === 'GET') {
+        const ctx=await authContext(req,db); if(!ctx) return send(res,401,{error:'access token not accepted'});
+        return send(res,200,{ok:true,me:ctx});
+      }
       if (url.pathname === '/api/stats' && req.method === 'GET') {
-        if (!isAdmin(req)) return send(res, 401, { error: 'admin token required (set ADMIN_TOKEN in Vercel, send x-admin-token header)' });
+        const ctx=await authContext(req,db); if(!ctx) return send(res, 401, { error: 'access token not accepted' });
         if (!db) return send(res, 503, { error: 'database not configured' });
         const count = async (c, q) => { try { return await db.collection(c).countDocuments(q || {}); } catch { return 0; } };
         const users = await count('users');
@@ -132,16 +144,33 @@ async function handleRequest(req, res, getDb) {
         const feedbackBad = await count('feedback', { rating: 'bad' });
         const recentFeedback = await db.collection('feedback').find({}).sort({ at: -1 }).limit(10).toArray().then(r => r.map(f => ({ rating: f.rating, comment: f.comment || '', chatTitle: f.chatTitle || '', model: f.model || '', at: f.at }))).catch(() => []);
         const latest = await db.collection('app_updates').find({}).sort({ releaseDate: -1 }).limit(1).toArray().then(r => r[0] || null).catch(() => null);
-        const userList = await db.collection('users').find({}).sort({ lastSeenAt: -1 }).limit(200).toArray().then(r=>r.map(u=>({name:u.name||'',email:u.email||'',picture:u.picture||'',provider:u.provider||'',appVersion:u.appVersion||'',os:u.os||'',sessionCount:u.sessionCount||0,totalUsageMinutes:u.totalUsageMinutes||0,firstSeenAt:u.firstSeenAt||null,lastSeenAt:u.lastSeenAt||null}))).catch(()=>[]);
+        const userList = await db.collection('users').find({}).sort({ lastSeenAt: -1 }).limit(200).toArray().then(r=>r.map(u=>({id:String(u._id||u.email||''),name:u.name||'',email:u.email||'',picture:u.picture||'',provider:u.provider||'',appVersion:u.appVersion||'',os:u.os||'',sessionCount:u.sessionCount||0,totalUsageMinutes:u.totalUsageMinutes||0,firstSeenAt:u.firstSeenAt||null,lastSeenAt:u.lastSeenAt||null}))).catch(()=>[]);
         const events = await db.collection('usage_events').find({}).sort({ at: -1 }).limit(2000).toArray().catch(()=>[]);
         const tally=(k)=>{const m={};for(const e of events){const v=e[k];if(v)m[v]=(m[v]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count).slice(0,20)};
         const contact = await db.collection('contact_inquiries').find({}).sort({ at: -1 }).limit(50).toArray().then(r=>r.map(c=>({name:c.name||'',email:c.email||'',subject:c.subject||'',message:c.message||'',at:c.at}))).catch(()=>[]);
         const recentDownloads = await db.collection('downloads').find({}).sort({ at: -1 }).limit(20).toArray().then(r=>r.map(d=>({appVersion:d.appVersion||'',os:d.os||'',source:d.source||'',at:d.at}))).catch(()=>[]);
-        return send(res, 200, { ok: true, users, downloads, usageEvents, userList, providers:tally('provider'), models:tally('model'), mcps:tally('mcp'), tools:tally('tool'), contact, recentDownloads, feedback: { good: feedbackGood, bad: feedbackBad, recent: recentFeedback }, latestUpdate: latest ? { version: latest.version, downloadUrl: latest.downloadUrl, windowsUrl:latest.windowsUrl||latest.downloadUrl, macUrl:latest.macUrl||'', releaseNotes:latest.releaseNotes||'', mandatory: !!latest.mandatory, releaseDate:latest.releaseDate||null } : null });
+        const adminUsers=can(ctx,'manage_admins')?await db.collection('admin_users').find({}).sort({createdAt:1}).limit(100).toArray().then(r=>r.map(publicAdmin)).catch(()=>[]):[];
+        return send(res, 200, { ok: true, me:ctx, adminUsers, users, downloads, usageEvents, userList, providers:tally('provider'), models:tally('model'), mcps:tally('mcp'), tools:tally('tool'), contact, recentDownloads, feedback: { good: feedbackGood, bad: feedbackBad, recent: recentFeedback }, latestUpdate: latest ? { version: latest.version, downloadUrl: latest.downloadUrl, windowsUrl:latest.windowsUrl||latest.downloadUrl, macUrl:latest.macUrl||'', releaseNotes:latest.releaseNotes||'', mandatory: !!latest.mandatory, releaseDate:latest.releaseDate||null } : null });
       }
 
-      if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
       if (url.pathname === '/api/github/status' && req.method === 'GET') return send(res, 200, { configured: !!process.env.VERTEX_GITHUB_CLIENT_SECRET });
+      if (url.pathname === '/api/admin/user-detail' && req.method === 'GET') {
+        const ctx=await authContext(req,db); if(!ctx) return send(res,401,{error:'access token not accepted'});
+        if(!db) return send(res,503,{error:'database not configured'});
+        const id=String(url.searchParams.get('id')||''), email=String(url.searchParams.get('email')||'');
+        const all=await db.collection('users').find({}).limit(1000).toArray().catch(()=>[]);
+        const u=all.find(x=>String(x._id)===id||(email&&x.email===email)||String(x._id)===email);
+        if(!u) return send(res,404,{error:'user not found'});
+        const evAll=await db.collection('usage_events').find({}).sort({at:-1}).limit(5000).toArray().catch(()=>[]);
+        const ev=evAll.filter(e=>String(e.userId||'')===String(u._id)||(u.email&&e.email===u.email));
+        const tally=k=>{const m={};for(const e of ev){if(e[k])m[e[k]]=(m[e[k]]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count)};
+        const fbAll=await db.collection('feedback').find({}).sort({at:-1}).limit(500).toArray().catch(()=>[]);
+        const feedback=fbAll.filter(f=>String(f.userId||'')===String(u._id)||(u.email&&f.email===u.email)).slice(0,20).map(f=>({rating:f.rating||'',comment:f.comment||'',chatTitle:f.chatTitle||'',model:f.model||'',at:f.at}));
+        return send(res,200,{ok:true,user:{id:String(u._id),name:u.name||'',email:u.email||'',picture:u.picture||'',provider:u.provider||'',appVersion:u.appVersion||'',os:u.os||'',sessionCount:u.sessionCount||0,totalUsageMinutes:u.totalUsageMinutes||0,firstSeenAt:u.firstSeenAt||null,lastSeenAt:u.lastSeenAt||null,lastLoginAt:u.lastLoginAt||null},
+          usage:{events:ev.length,minutes:ev.reduce((a,e)=>a+(Number(e.minutes)||0),0),providers:tally('provider'),models:tally('model'),mcps:tally('mcp'),tools:tally('tool'),types:tally('type'),
+          recent:ev.slice(0,30).map(e=>({type:e.type||'',provider:e.provider||'',model:e.model||'',mcp:e.mcp||'',tool:e.tool||'',chatTitle:e.chatTitle||'',minutes:e.minutes||0,appVersion:e.appVersion||'',at:e.at}))},feedback});
+      }
+      if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
       if (url.pathname === '/api/github/exchange') {
         const raw = await readBody(req).catch(() => ({}));
         const secret = process.env.VERTEX_GITHUB_CLIENT_SECRET || '';
@@ -223,14 +252,45 @@ async function handleRequest(req, res, getDb) {
       }
 
       if (url.pathname.startsWith('/api/admin/')) {
-        if (!isAdmin(req)) return send(res, 401, { error: 'admin token required (set ADMIN_TOKEN in Vercel, send x-admin-token header)' });
+        const ctx=await authContext(req,db); if(!ctx) return send(res,401,{error:'access token not accepted'});
+        if (url.pathname.startsWith('/api/admin/users')) {
+          if(!can(ctx,'manage_admins')) return send(res,403,{error:'Only Admin can manage panel users'});
+          const col=db.collection('admin_users');
+          if(url.pathname==='/api/admin/users'){
+            const name=String(data.name||'').slice(0,120),email=String(data.email||'').slice(0,200).toLowerCase(),role=String(data.role||'viewer');
+            if(!name||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)||!ROLES.includes(role))return send(res,400,{error:'name, valid email and role Admin/Editor/Viewer required'});
+            const existing=await col.find({}).limit(200).toArray().catch(()=>[]);
+            if(existing.some(u=>String(u.email||'').toLowerCase()===email))return send(res,409,{error:'panel user with this email already exists'});
+            const accessToken='vx_'+crypto.randomBytes(24).toString('base64url');
+            const doc={_id:crypto.randomUUID(),name,email,role,active:true,tokenHash:tokenHash(accessToken),createdAt:new Date(),createdBy:ctx.email||ctx.name};
+            await col.insertOne(doc); return send(res,200,{ok:true,user:publicAdmin(doc),accessToken});
+          }
+          const id=String(data.id||''); if(!id)return send(res,400,{error:'panel user id required'});
+          if(url.pathname==='/api/admin/users/update'){
+            const role=String(data.role||'viewer'); if(!ROLES.includes(role))return send(res,400,{error:'role Admin/Editor/Viewer required'});
+            const r=await col.updateOne({_id:id},{$set:{name:String(data.name||'').slice(0,120),email:String(data.email||'').slice(0,200).toLowerCase(),role,active:data.active!==false}});
+            if(!r.matchedCount)return send(res,404,{error:'panel user not found'}); return send(res,200,{ok:true});
+          }
+          if(url.pathname==='/api/admin/users/reset-token'){
+            const accessToken='vx_'+crypto.randomBytes(24).toString('base64url');
+            const r=await col.updateOne({_id:id},{$set:{tokenHash:tokenHash(accessToken),active:true}});
+            if(!r.matchedCount)return send(res,404,{error:'panel user not found'}); return send(res,200,{ok:true,accessToken});
+          }
+          if(url.pathname==='/api/admin/users/delete'){
+            if(typeof col.deleteOne==='function')await col.deleteOne({_id:id});else await col.deleteMany({_id:id});
+            return send(res,200,{ok:true});
+          }
+          return send(res,404,{error:'not found'});
+        }
         if (url.pathname === '/api/admin/clear-users') {
+          if(!can(ctx,'clear_users'))return send(res,403,{error:'Only Admin can clear users'});
           const u = await db.collection('users').deleteMany({});
           let ev = { deletedCount: 0 };
           if (!data.keepUsage) ev = await db.collection('usage_events').deleteMany({});
           return send(res, 200, { ok: true, deletedUsers: u.deletedCount || 0, deletedUsageEvents: ev.deletedCount || 0 });
         }
         if (url.pathname === '/api/admin/set-update') {
+          if(!can(ctx,'publish'))return send(res,403,{error:'Viewer can only view. Editor or Admin can publish updates.'});
           const version = String(data.version || '').replace(/^v/i, '');
           if (!/^\d+\.\d+\.\d+$/.test(version)) return send(res, 400, { error: 'version like 0.1.1 required' });
           const doc = { version, downloadUrl: String(data.windowsUrl || data.downloadUrl || RELEASE_URL).slice(0, 500), windowsUrl: String(data.windowsUrl || data.downloadUrl || RELEASE_URL).slice(0, 500), macUrl: String(data.macUrl || '').slice(0, 500), releaseNotes: String(data.releaseNotes || '').slice(0, 2000), mandatory: !!data.mandatory, releaseDate: new Date() };
