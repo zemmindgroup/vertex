@@ -183,3 +183,27 @@ test('serverless handler: no-db graceful (missing MONGODB_URI)', async () => {
   assert.strictEqual(body.db, false);
   assert.strictEqual(body.service, 'vertex-backend');
 });
+
+test('CORS: OPTIONS preflight 204 + headers on responses (admin panel)', async () => {
+  // Preflight must not need the DB (getDb would throw if called).
+  const handler = createHandler(async () => { throw new Error('db must not be touched on OPTIONS'); });
+  let { req, res } = mockReqRes('OPTIONS', '/api/stats');
+  await handler(req, res);
+  assert.strictEqual(res.statusCode, 204);
+  assert.strictEqual(res.headers['Access-Control-Allow-Origin'], '*');
+  assert.strictEqual(res.headers['Access-Control-Allow-Methods'], 'GET,POST,OPTIONS');
+  assert.strictEqual(res.headers['Access-Control-Allow-Headers'], 'Content-Type,x-admin-token');
+
+  // Normal + error responses carry CORS too, so the browser can read them.
+  const handler2 = createHandler(async () => null);
+  ({ req, res } = mockReqRes('GET', '/health'));
+  await handler2(req, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.headers['Access-Control-Allow-Origin'], '*');
+
+  ({ req, res } = mockReqRes('GET', '/api/stats'));
+  await handler2(req, res);
+  assert.strictEqual(res.statusCode, 401);
+  assert.strictEqual(res.headers['Access-Control-Allow-Origin'], '*');
+  assert.ok(res.headers['Access-Control-Allow-Headers'].includes('x-admin-token'));
+});

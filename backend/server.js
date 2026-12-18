@@ -46,8 +46,15 @@ function isAdmin(req) {
   if (!expected || !got || expected.length !== got.length) return false;
   return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(got));
 }
+/* CORS: the admin panel runs in a browser on another origin. Auth is a
+   header token (x-admin-token), no cookies, so '*' is safe here. */
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type,x-admin-token',
+};
 function send(res, code, obj) {
-  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...CORS_HEADERS });
   res.end(JSON.stringify(obj));
 }
 
@@ -77,6 +84,10 @@ function readBody(req) {
 async function handleRequest(req, res, getDb) {
     try {
       const url = new URL(req.url, 'http://localhost');
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, { ...CORS_HEADERS, 'Access-Control-Max-Age': '86400' });
+        return res.end();
+      }
       const db = await getDb().catch(() => null);
 
       if ((url.pathname === '/health' || url.pathname === '/') && req.method === 'GET') {

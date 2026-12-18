@@ -1868,7 +1868,11 @@
     const notes = [];
     for (const att of (rawAttachments || []).slice(0, 6)) {
       if (!att) continue;
-      if (att.file && typeof att.file.arrayBuffer === 'function' && V.project.parseAttachment) {
+      if (!(att.file && typeof att.file.arrayBuffer === 'function')) {
+        notes.push('Uploaded file "' + (att.name || 'file') + '" could not be read (no file data). Ask the user to attach it again.');
+        continue;
+      }
+      if (V.project.parseAttachment) {
         try {
           const base64 = arrayBufferToBase64(await att.file.arrayBuffer());
           const parsed = await V.project.parseAttachment({
