@@ -133,7 +133,7 @@ async function handleRequest(req, res, getDb) {
         const raw = await readBody(req).catch(() => ({}));
         const secret = process.env.VERTEX_GITHUB_CLIENT_SECRET || '';
         const clientId = process.env.VERTEX_GITHUB_CLIENT_ID || 'Ov23liiaKQ6o90Zkl9PY';
-        if (!secret) return send(res, 503, { error: 'GitHub connect setup incomplete: Vercel mein VERTEX_GITHUB_CLIENT_SECRET set karein aur GitHub OAuth App callback URL http://localhost/callback rakhein.' });
+        if (!secret) return send(res, 503, { error: 'GitHub sign-in is not configured yet. Please try again later.' });
         if (!raw.code || !/^http:\/\/(127\.0\.0\.1|localhost):\d+\/callback$/.test(String(raw.redirectUri||''))) return send(res, 400, { error: 'invalid exchange request' });
         const gh = await fetch('https://github.com/login/oauth/access_token', { method:'POST', headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({client_id:clientId,client_secret:secret,code:String(raw.code),redirect_uri:String(raw.redirectUri),code_verifier:String(raw.codeVerifier||'')}).toString() });
         const out = await gh.json().catch(()=>({}));

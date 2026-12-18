@@ -62,6 +62,10 @@ html[data-theme="light"] .logo-for-dark{display:none!important}
 .side-label .ms{font-size:1.0714rem}
 .proj,.conv{width:100%;display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;font-size:0.9643rem;color:var(--muted);text-align:left;position:relative}
 .proj:hover,.conv:hover{background:var(--hover);color:var(--text)}
+.conv-del-btn{display:none;align-items:center;justify-content:center;width:24px;height:24px;border-radius:6px;flex:none;color:var(--muted)}
+.conv:hover .conv-del-btn{display:inline-flex}
+.conv-del-btn:hover{background:var(--hover);color:#f87171}
+.conv-del-btn .ms{font-size:16px}
 .proj .ms,.conv .ms{font-size:1.1429rem;color:var(--faint);flex:none}
 .proj .nm,.conv .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .proj .row-actions{display:none;gap:2px}
@@ -1292,7 +1296,7 @@ function renderSidebar(){
       chats.forEach(function(c){
         var cb=document.createElement("button");cb.className="conv"+(state.convTitle===c.title&&state.view==="thread"?" active":"");
         var urduTitle=/[\u0600-\u06FF]/.test(c.title);
-        cb.innerHTML='<span class="body"><span class="ttl'+(urduTitle?' urdu-text':'')+'"'+(urduTitle?' dir="rtl" lang="ur"':'')+'>'+esc(c.title)+'</span></span><span class="time">'+esc(c.time)+'</span>';
+        cb.innerHTML='<span class="body"><span class="ttl'+(urduTitle?' urdu-text':'')+'"'+(urduTitle?' dir="rtl" lang="ur"':'')+'>'+esc(c.title)+'</span></span><span class="time">'+esc(c.time)+'</span><span role="button" class="conv-del-btn" aria-label="Delete conversation" data-tip="Delete conversation" data-conv-del="'+esc(c.title)+'"><span class="ms">delete</span></span>';
         cb.addEventListener("click",function(){openConversation(c.title,p.name)});
         cb.addEventListener("contextmenu",function(e){e.preventDefault();convMenu(c.title,{left:e.clientX,top:e.clientY,bottom:e.clientY,right:e.clientX})});
         nest.appendChild(cb);
@@ -1306,7 +1310,7 @@ function renderSidebar(){
     var urduTitle=/[\u0600-\u06FF]/.test(c.title);
     b.innerHTML='<span class="body"><span class="ttl'+(urduTitle?' urdu-text':'')+'"'+(urduTitle?' dir="rtl" lang="ur"':'')+'>'+(c.pinned?'<span class="ms pin-ic">push_pin</span> ':'')+esc(c.title)+'</span>'
       +(state.showProjectName?'<span class="sub"><span class="ms">folder</span>'+esc(c.project)+'</span>':"")
-      +'</span><span class="time">'+esc(c.time)+'</span>';
+      +'</span><span class="time">'+esc(c.time)+'</span><span role="button" class="conv-del-btn" aria-label="Delete conversation" data-tip="Delete conversation" data-conv-del="'+esc(c.title)+'"><span class="ms">delete</span></span>';
     b.addEventListener("click",function(){openConversation(c.title,c.project)});
     b.addEventListener("contextmenu",function(e){e.preventDefault();convMenu(c.title,{left:e.clientX,top:e.clientY,bottom:e.clientY,right:e.clientX})});
     cl.appendChild(b);

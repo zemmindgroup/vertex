@@ -70,7 +70,8 @@ function applySystemAppSettings(s = {}) {
   if (typeof s.launchAtLogin === 'boolean' && app.isPackaged) {
     try { app.setLoginItemSettings({ openAtLogin: s.launchAtLogin }); } catch { /* noop */ }
   }
-  if (s.runInBackground !== false) {
+  // Background/tray only while signed in AND a task is running.
+  if (s.runInBackground !== false && store && store.getLogin() && activeChats.size > 0) {
     ensureTray();
   } else if (tray) {
     try { tray.destroy(); } catch { /* noop */ }
@@ -102,7 +103,9 @@ function createWindow() {
   win.on('unmaximize', () => win.webContents.send('win:maximized', false));
   win.on('close', (ev) => {
     const s = (store && store.getSettings()) || {};
-    if (!isQuitting && s.runInBackground !== false) {
+    const canBackground = !isQuitting && s.runInBackground !== false
+      && store && store.getLogin() && activeChats.size > 0;
+    if (canBackground) {
       ev.preventDefault();
       ensureTray();
       win.hide();
@@ -295,7 +298,13 @@ function registerIpc() {
     const ctrl = new AbortController();
     if (requestId) activeChats.set(requestId, ctrl);
     try { return await runChat({ providerId, modelId, messages, signal: ctrl.signal }); }
-    finally { if (requestId) activeChats.delete(requestId); }
+    finally {
+      if (requestId) activeChats.delete(requestId);
+      if (activeChats.size === 0 && win && !win.isDestroyed() && !win.isVisible()) {
+        isQuitting = true;
+        app.quit();
+      }
+    }
   });
   async function runChat({ providerId, modelId, messages, signal }) {
     const key = store.getProviderKey(providerId);

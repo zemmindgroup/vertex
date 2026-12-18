@@ -341,7 +341,7 @@ class HttpClient {
     } catch (e) {
       const msg = String(e && e.message || e);
       if (/fetch failed|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ETIMEDOUT/i.test(msg)) {
-        throw new Error('No internet connection — MCP server tak pohanch nahi ho saki. Internet check karein.');
+        throw new Error('No internet connection. Check your internet and try again.');
       }
       throw e;
     }
@@ -728,15 +728,15 @@ class GitHubMcpClient {
         signal: AbortSignal.timeout(45000),
       });
     } catch (e) {
-      throw new Error('No internet connection — GitHub se connect nahi ho saka. Apna internet check karein.');
+      throw new Error('No internet connection. Check your internet and try again.');
     }
     const json = await res.json().catch(() => ({}));
     if (res.status === 401) {
-      throw new Error(`GitHub authorization expire ho gayi hai. Settings > MCP Servers mein GitHub ko reconnect karein ya permission verify karein: ${GITHUB_PERMISSIONS_URL}`);
+      throw new Error(`GitHub authorization has expired. Reconnect GitHub in Settings > MCP Servers or verify permissions: ${GITHUB_PERMISSIONS_URL}`);
     }
     if (res.status === 403 || res.status === 404) {
       const detail = json.message || res.statusText;
-      throw new Error(`GitHub permission required (${res.status}: ${detail}). Repository / organization access dene ke liye is official GitHub link par click karein: ${GITHUB_PERMISSIONS_URL}`);
+      throw new Error(`GitHub permission required (${res.status}: ${detail}). Grant repository / organization access here: ${GITHUB_PERMISSIONS_URL}`);
     }
     if (!res.ok) {
       throw new Error(`GitHub API error ${res.status}: ${json.message || res.statusText}`);

@@ -1,12 +1,13 @@
 'use strict';
 /* Direct GitHub OAuth (authorization code + PKCE, loopback redirect).
    No device code: browser opens github.com/login/oauth/authorize, user
-   clicks Authorize, GitHub redirects to http://127.0.0.1:<port>/callback.
+   clicks Authorize, GitHub redirects to http://localhost:<port>/callback.
    Token exchange: GitHub OAuth Apps require the client secret, so the
    exchange goes through the Vertex backend (secret stays in Vercel env
    VERTEX_GITHUB_CLIENT_SECRET), or a local env secret for development.
    OAuth App settings needed: Authorization callback URL = http://localhost/callback
-   (GitHub allows any localhost port). */
+   (GitHub allows any localhost port, but the host must match exactly:
+   sending 127.0.0.1 against a localhost callback fails redirect_uri). */
 const http = require('http');
 const crypto = require('crypto');
 
@@ -35,7 +36,7 @@ async function exchangeCode({ code, redirectUri, verifier, fetchImpl }) {
   }).catch(() => null);
   const data = res ? await res.json().catch(() => ({})) : {};
   if (!res || !data.access_token) {
-    throw new Error(data.error || 'GitHub connect backend se nahi hua. Backend mein VERTEX_GITHUB_CLIENT_SECRET set karein aur GitHub OAuth App mein callback URL http://localhost/callback rakhein.');
+    throw new Error(data.error || 'GitHub sign-in failed. Please try again.');
   }
   return data.access_token;
 }
@@ -58,7 +59,7 @@ function githubAuthorize({ scope, openExternal, fetchImpl }) {
       if (url.searchParams.get('state') !== state) { page('Failed', 'Security check failed. Try again from Vertex.'); finish(reject, new Error('GitHub authorization security check failed.')); return; }
       const code = url.searchParams.get('code');
       if (!code) { page('Failed', 'No authorization code received.'); finish(reject, new Error('GitHub authorization failed.')); return; }
-      const redirectUri = `http://127.0.0.1:${server.address().port}/callback`;
+      const redirectUri = `http://localhost:${server.address().port}/callback`;
       try {
         const token = await exchangeCode({ code, redirectUri, verifier, fetchImpl });
         page('Connected to Vertex', 'You can close this tab and return to the app.');
@@ -67,14 +68,14 @@ function githubAuthorize({ scope, openExternal, fetchImpl }) {
     });
     server.on('error', reject);
     server.listen(0, '127.0.0.1', () => {
-      const redirectUri = `http://127.0.0.1:${server.address().port}/callback`;
+      const redirectUri = `http://localhost:${server.address().port}/callback`;
       const authUrl = 'https://github.com/login/oauth/authorize?' + new URLSearchParams({
         client_id: CLIENT_ID, redirect_uri: redirectUri, scope, state,
         code_challenge: challenge, code_challenge_method: 'S256',
       }).toString();
       if (openExternal) openExternal(authUrl);
     });
-    setTimeout(() => { try { server.close(); } catch {} if (!settled) { settled = true; reject(new Error('GitHub authorization timed out — dobara Connect dabayein.')); } }, 5 * 60 * 1000).unref();
+    setTimeout(() => { try { server.close(); } catch {} if (!settled) { settled = true; reject(new Error('Login failed. Please try again.')); } }, 90 * 1000).unref();
   });
 }
 

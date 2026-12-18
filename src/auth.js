@@ -81,7 +81,7 @@ async function googleSignIn(openExternal) {
       }).toString();
       openExternal(authUrl);
     });
-    setTimeout(() => { try { server.close(); } catch { /* noop */ } reject(new Error('Google login browser mein ho gaya lekin app tak nahi pohancha. Dobara Continue with Google dabayein.')); }, 2 * 60 * 1000).unref();
+    setTimeout(() => { try { server.close(); } catch { /* noop */ } reject(new Error('Login failed. Please try again.')); }, 90 * 1000).unref();
   });
 
   const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
@@ -136,7 +136,7 @@ async function githubStart(openExternal) {
   return { browserOpened: true };
 }
 async function githubWait() {
-  if (!githubPendingProfile) throw new Error('GitHub login pehle start karein.');
+  if (!githubPendingProfile) throw new Error('Login failed. Please try again.');
   try { return await githubPendingProfile; } finally { githubPendingProfile = null; }
 }
 module.exports = { googleSignIn, googleConfig, githubStart, githubWait };

@@ -200,3 +200,22 @@ test('chatWithTools: claude tool_use loop', async () => {
     [{ role: 'user', content: 'fetch' }], tools, async () => ({ text: 'ok' }), fakeFetch);
   assert.equal(reply, 'All done.');
 });
+
+test('github oauth redirect_uri host is localhost to match registered callback', async () => {
+  const { githubAuthorize } = require('../src/github-oauth');
+  let authUrl = '';
+  const promise = githubAuthorize({
+    scope: 'read:user',
+    openExternal: (u) => { authUrl = u; },
+    fetchImpl: async () => ({ json: async () => ({ access_token: 'tok' }) }),
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  const url = new URL(authUrl);
+  const redirect = url.searchParams.get('redirect_uri');
+  assert.match(redirect, /^http:\/\/localhost:\d+\/callback$/);
+  const cb = new URL(redirect);
+  cb.searchParams.set('code', 'abc');
+  cb.searchParams.set('state', url.searchParams.get('state'));
+  await fetch(cb);
+  assert.equal(await promise, 'tok');
+});

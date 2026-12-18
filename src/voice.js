@@ -114,7 +114,7 @@ async function transcribe({ store, userDataDir, audioBase64, mimeType, language 
     return { text, engine: 'local-whisper' };
   }
   if (geminiKey) {
-    throw new Error('Awaz clear nahi mili — mic ke qareeb bol kar dobara try karein.');
+    throw new Error('Could not hear you clearly. Move closer to the microphone and try again.');
   }
   if (local.bin && !local.model) {
     throw new Error('Voice model is not included in this lite build. Add a Gemini, Groq, or OpenAI key in Settings > Providers & API Keys.');

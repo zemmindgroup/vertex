@@ -575,44 +575,48 @@
   }
 
   /* ---------- real login ---------- */
+  let loginPending = false;
   document.addEventListener('click', async (ev) => {
     const b = ev.target.closest('[data-login]');
-    if (!b) return;
+    if (!b || loginPending) return;
     ev.preventDefault(); ev.stopPropagation();
-    if (b.dataset.login === 'github') {
-      const label = b.querySelector('.login-btn-label');
-      const old = label ? label.textContent : '';
-      b.disabled = true; b.classList.add('loading');
-      try {
-        await V.auth.githubStart();
-        if (label) label.textContent = 'Browser mein Authorize karein…';
-        D.toast('Browser khul gaya hai — GitHub par Authorize dabayein');
-        const profile = await V.auth.githubWait();
-        window.__vertexSetProfile(profile);
-        if (D.hideLogin) D.hideLogin();
-        D.toast('Signed in as ' + (profile.email || profile.name || 'GitHub user'));
-      } catch (e) {
-        D.toast(errText(e));
-      } finally {
-        b.disabled = false; b.classList.remove('loading');
-        if (label) label.textContent = old;
-      }
-      return;
-    }
+    loginPending = true;
+    const buttons = [...document.querySelectorAll('[data-login]')];
+    const labels = buttons.map((x) => {
+      const l = x.querySelector('.login-btn-label');
+      return { x, l, old: l ? l.textContent : '' };
+    });
+    // Both buttons lock while one login is pending: no duplicate starts.
+    buttons.forEach((x) => { x.disabled = true; x.setAttribute('aria-disabled', 'true'); });
+    b.classList.add('loading');
     const label = b.querySelector('.login-btn-label');
-    const old = label ? label.textContent : '';
-    b.disabled = true; b.classList.add('loading');
-    if (label) label.textContent = 'Waiting for Google sign-in…';
+    if (label) label.textContent = b.dataset.login === 'github'
+      ? 'Waiting for GitHub authorization…' : 'Waiting for Google sign-in…';
+    const withTimeout = (promise) => Promise.race([
+      promise,
+      new Promise((_, reject) => setTimeout(
+        () => reject(new Error('Login failed. Please try again.')), 90 * 1000)),
+    ]);
     try {
-      const profile = await V.auth.google();
+      let profile;
+      if (b.dataset.login === 'github') {
+        await V.auth.githubStart();
+        profile = await withTimeout(V.auth.githubWait());
+      } else {
+        profile = await withTimeout(V.auth.google());
+      }
       window.__vertexSetProfile(profile);
       if (D.hideLogin) D.hideLogin();
-      D.toast('Signed in as ' + (profile.email || profile.name || 'Google user'));
+      D.toast('Signed in as ' + (profile.email || profile.name || 'user'));
     } catch (e) {
-      D.toast(errText(e));
+      D.toast('Login failed. Please try again.');
     } finally {
-      b.disabled = false; b.classList.remove('loading');
-      if (label) label.textContent = old;
+      loginPending = false;
+      labels.forEach(({ x, l, old }) => {
+        x.disabled = false; x.removeAttribute('aria-disabled');
+        x.classList.remove('loading');
+        if (l) l.textContent = old;
+      });
     }
   }, true);
   let currentProfile = null;
@@ -2681,7 +2685,7 @@
       D.toast('No internet connection — check your internet and try again.');
       return false;
     }
-    D.toast(isLocalFree ? ('Connecting to ' + ext.name + '…') : ('Connecting to ' + ext.name + ' — browser mein login khul raha hai…'));
+    D.toast('Connecting to ' + ext.name + '…');
     document.querySelectorAll('[data-cust-add="' + ext.id + '"],[data-mcp-connect="' + ext.id + '"]').forEach((b) => {
       setBtnLoading(b);
     });
