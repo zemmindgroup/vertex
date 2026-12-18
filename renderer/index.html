@@ -3491,18 +3491,16 @@ function pageGeneral(){
   +rowHTML("Send message","Choose which key sends a message in the chat composer.",segHTML("sendkey",["Enter","Ctrl+Enter"],state.sendKey))
   +'</div>'
   +'<div class="set-sec">Voice mode</div><div class="card">'
-  +rowHTML("Voice","The voice used in Voice mode.",'<span style="color:var(--muted);font-size:0.9286rem" id="voiceName">'+esc(state.voice)+'</span><button class="btn" id="voiceChange" data-menu-trigger>Change</button>')
   +rowHTML("Microphone","Input device for dictation. Add a Groq or OpenAI key in Providers &amp; API Keys and the mic records through the Whisper API — the reliable way to type by voice in the selected language. Without a key, voice cannot transcribe in this HTML preview \u2014 add a free Groq key and it will work. The desktop app will include a built-in local model.",dropdownHTML("mic",state.mic))
-  +rowHTML("Volume","How loud Vertex\'s voice is.",'<span class="vol-wrap"><input type="range" id="voiceVolume" min="0" max="100" value="'+state.volume+'" aria-label="Voice volume"><span class="vol-val" id="voiceVolumeVal">'+state.volume+'%</span></span>')
   +'</div>'
   +'<button class="adv-toggle'+(state.advancedOpen?" open":"")+'" id="advancedToggle">Advanced Settings <span class="ms">chevron_right</span></button>'
   +'<div id="advancedBody"'+(state.advancedOpen?"":" hidden")+'>'
   +'<div class="set-sec">Permission Details</div><div class="card">'
   +rowHTML("Tool permissions","Modify permissions for file and terminal tools.",'<button class="btn" data-open-page="tool-permissions">Open</button>')
-  +rowHTML("Network access rules","Configure allowed and denied URLs for reading.",'<button class="btn" data-open-page="network-rules">Open</button>')
   +'</div></div>'
   +'<div class="set-sec">Account</div><div class="card">'
   +rowHTML("Vertex User",authLabel()+". Your own API keys stay on this computer.",'<button class="btn" id="signOutBtn"><span class="ms">logout</span>Sign out</button>')
+  +rowHTML("Delete account","Delete your Vertex account data, chats, keys and connections from this computer.",'<button class="btn btn-danger" id="deleteAccountBtn">Delete account</button>')
   +'</div>'
   +'<div class="set-sec">Reset</div><div class="card">'
   +rowHTML("Reset all settings","Restore every preference — appearance, permissions, input box, voice, notifications and shortcuts — to its default. Providers, API keys, projects and conversations are kept.",'<button class="btn btn-danger" id="resetAllSettings"><span class="ms">restart_alt</span>Reset all settings</button>')
@@ -3512,10 +3510,10 @@ function pageToolPermissions(){
   return '<button class="back-link" data-open-page="general"><span class="ms">arrow_back</span>General</button>'
   +'<h2>Tool Permissions</h2><p class="set-sub">Choose what the agent may do with the <b>'+esc(state.preset)+'</b> preset. Anything set to ask shows an approval card above the chat box.</p>'
   +'<div class="card">'
-  +rowHTML("Read files","Read files in the connected project folder.",segHTML("tp-read",["Allow","Ask","Deny"],"Allow"))
-  +rowHTML("Edit files","Create and modify files in the project.",segHTML("tp-edit",["Allow","Ask","Deny"],"Allow"))
-  +rowHTML("Run terminal commands","Run commands such as builds, tests, and dev servers.",segHTML("tp-term",["Allow","Ask","Deny"],"Ask"))
-  +rowHTML("Delete files","Permanently delete files from disk.",segHTML("tp-del",["Allow","Ask","Deny"],"Ask"))
+  +rowHTML("Read files","Read files in the connected project folder.",segHTML("tp-read",["Allow","Ask","Deny"],(state.toolPermissions&&state.toolPermissions.read)||"Allow"))
+  +rowHTML("Edit files","Create and modify files in the project.",segHTML("tp-edit",["Allow","Ask","Deny"],(state.toolPermissions&&state.toolPermissions.edit)||"Allow"))
+  +rowHTML("Run terminal commands","Run commands such as builds, tests, and dev servers.",segHTML("tp-term",["Allow","Ask","Deny"],(state.toolPermissions&&state.toolPermissions.term)||"Ask"))
+  +rowHTML("Delete files","Permanently delete files from disk.",segHTML("tp-del",["Allow","Ask","Deny"],(state.toolPermissions&&state.toolPermissions.del)||"Ask"))
   +'</div>';
 }
 function pageNetworkRules(){
@@ -3530,23 +3528,18 @@ function pageNetworkRules(){
 function pageApplication(){
   return '<h2>Application</h2><p class="set-sub">Manage Vertex app settings.</p>'
   +'<div class="set-sec">General</div><div class="card">'
-  +rowHTML("Prevent Sleep","Prevent the computer from sleeping while the app is running.",switchHTML("Prevent Sleep",true))
-  +rowHTML("Keep In Menu Bar","Keep the app accessible from the menu bar and running in the background when all windows are closed.",switchHTML("Keep In Menu Bar",true))
-  +'</div>'
-  +'<div class="set-sec">Remote Control</div><div class="card">'
-  +rowHTML("Enable Remote Control","Work with local agents from another device.",switchHTML("Enable Remote Control",false))
+  +rowHTML("Prevent Sleep","Prevent the computer from sleeping while the app is running.",switchHTML("Prevent Sleep",state.preventSleep!==false))
+  +rowHTML("Keep In Menu Bar","Keep the app accessible from the menu bar and running in the background when all windows are closed.",switchHTML("Keep In Menu Bar",state.runInBackground!==false))
   +'</div>'
   +'<div class="set-sec">Notifications</div><div class="card">'
   +rowHTML("Notification Settings","To modify notification settings, open your operating system\'s system preferences.",'<button class="btn" data-open-page="notifications">Open Notification Settings</button>')
   +'</div>'
   +'<div class="set-sec">Version</div><div class="card">'
-  +rowHTML("App version","",'<span style="font-family:\'Source Code Pro\',monospace;font-size:0.9286rem;color:var(--muted)">0.1.0</span>')
+  +rowHTML("App version","",'<span style="font-family:\'Source Code Pro\',monospace;font-size:0.9286rem;color:var(--muted)" id="appVersionVal">…</span>')
   +'</div><button class="adv-toggle'+(state.appAdvancedOpen?" open":"")+'" id="appAdvancedToggle">Advanced Settings <span class="ms">chevron_right</span></button>'
   +'<div id="appAdvancedBody"'+(state.appAdvancedOpen?"":" hidden")+'>'
   +'<div class="card">'
-  +rowHTML("Launch at Login","Start Vertex when you sign in to your computer.",switchHTML("Launch at Login",false))
-  +rowHTML("Hardware Acceleration","Use the GPU for rendering the interface.",switchHTML("Hardware Acceleration",true))
-  +rowHTML("Check for Updates Automatically","Download updates in the background.",switchHTML("Check for Updates Automatically",true))
+  +rowHTML("Launch at Login","Start Vertex when you sign in to your computer.",switchHTML("Launch at Login",!!state.launchAtLogin))
   +'</div></div>';
 }
 function pageAppearance(){
@@ -3608,8 +3601,8 @@ function pageShortcuts(){
 function pageNotifications(){
   return '<h2>Notifications</h2><p class="set-sub">Choose when Vertex notifies you.</p>'
   +'<div class="card">'
-  +rowHTML("Agent notifications","Notify when the agent finishes a task or needs your approval.",switchHTML("Agent notifications",true))
-  +rowHTML("Notification sounds","Play a sound with notifications.",switchHTML("Notification sounds",true))
+  +rowHTML("Agent notifications","Notify when the agent finishes a task or needs your approval.",switchHTML("Agent notifications",state.agentNotifications!==false))
+  +rowHTML("Notification sounds","Play a sound with notifications.",switchHTML("Notification sounds",state.notificationSounds!==false))
   +rowHTML("Volume","Sound volume for notifications.",'<span class="vol-wrap"><input type="range" id="notifVolume" min="0" max="100" value="60" aria-label="Notification volume"><span class="vol-val" id="notifVolumeVal">60%</span></span>')
   +'</div>';
 }
@@ -3644,9 +3637,9 @@ function pageProviders(){
 function pageConversations(){
   return '<h2>Conversations</h2><p class="set-sub">Manage conversations that are not in a project.</p>'
   +'<div class="card">'
-  +rowHTML("Auto-archive","Archive conversations after 30 days of inactivity.",switchHTML("Auto-archive",false))
+  +rowHTML("Auto-archive","Archive conversations after 30 days of inactivity.",switchHTML("Auto-archive",!!state.autoArchive))
   +rowHTML("Show project name","Show the project under each conversation title.",switchHTML("Show project name",true))
-  +rowHTML("Confirm before deleting","Ask before a conversation is deleted.",switchHTML("Confirm before deleting",true))
+  +rowHTML("Confirm before deleting","Ask before a conversation is deleted.",switchHTML("Confirm before deleting",state.confirmDelete!==false))
   +'</div>';
 }
 function pageProject(name){
@@ -3697,7 +3690,9 @@ function wireSettings(el){
       var on=!sw.classList.contains("on");
       sw.classList.toggle("on",on);sw.setAttribute("aria-checked",on);
       var id=sw.dataset.switch;
-      if(id==="Show project name"){state.showProjectName=on;renderSidebar()}
+      var map={"Show project name":"showProjectName","Prevent Sleep":"preventSleep","Keep In Menu Bar":"runInBackground","Launch at Login":"launchAtLogin","Agent notifications":"agentNotifications","Notification sounds":"notificationSounds","Auto-archive":"autoArchive","Confirm before deleting":"confirmDelete"};
+      if(map[id])state[map[id]]=on;
+      if(id==="Show project name")renderSidebar();
       toast(id+(on?" on":" off"));
     });
   });
@@ -3710,6 +3705,7 @@ function wireSettings(el){
       else if(k==="queue"){state.queue=v;toast("Queued messages: "+v)}
       else if(k==="sendkey"){state.sendKey=v;toast("Send message with "+v)}
       else if(k==="steps"){state.steps=v;toast("Conversation steps: "+v)}
+      else if(k.indexOf("tp-")===0){state.toolPermissions=state.toolPermissions||{};state.toolPermissions[k.slice(3)]=v;toast("Permission: "+v)}
       else toast(v+" selected");
     })});
   });
@@ -3748,7 +3744,7 @@ function wireSettings(el){
     state.volume=+vv.value;$("#voiceVolumeVal",el).textContent=vv.value+"%";
   });
   var nv=$("#notifVolume",el);
-  if(nv)nv.addEventListener("input",function(){$("#notifVolumeVal",el).textContent=nv.value+"%"});
+  if(nv)nv.addEventListener("input",function(){state.notifVolume=+nv.value;$("#notifVolumeVal",el).textContent=nv.value+"%"});
   $$("[data-remove-rule]",el).forEach(function(b){b.addEventListener("click",function(){
     b.closest(".row").remove();toast("Rule removed");
   })});
@@ -4000,7 +3996,7 @@ function detectLang(text){
   return "en";
 }
 function agentReplyHTML(text){
-  var lang=detectLang(text),proj=esc(state.project||"my-app"),model=esc(currentModel()||"");
+  var lang=detectLang(text),proj=esc(state.project||""),model=esc(currentModel()||"");
   if(lang==="ur")return '<div class="agent-msg urdu-text" dir="rtl" lang="ur"><p>'+"ٹھیک ہے، میں <code>"+proj+"</code> میں <code>"+model+"</code> کے ساتھ کام شروع کرتا ہوں اور ہر فائل کی تبدیلی یہاں دکھاؤں گا تاکہ آپ دیکھ کر منظور کر سکیں۔"+'</p></div>';
   if(lang==="hi")return '<div class="agent-msg hindi-text" lang="hi"><p>'+"ठीक है, मैं <code>"+proj+"</code> में <code>"+model+"</code> के साथ काम शुरू करता हूँ और हर फ़ाइल का बदलाव यहाँ दिखाऊँगा ताकि आप देखकर मंज़ूरी दे सकें।"+'</p></div>';
   if(lang==="roman-ur")return '<div class="agent-msg"><p>'+"Theek hai, main <code>"+proj+"</code> mein <code>"+model+"</code> ke sath kaam shuru karta hoon aur har file ki tabdeeli yahan dikhaoon ga taake aap dekh kar approve kar saken."+'</p></div>';
@@ -4042,7 +4038,7 @@ function init(){
   $$("[data-topmenu]").forEach(function(b){b.addEventListener("click",function(e){e.stopPropagation();topMenu(b.dataset.topmenu,b)})});
   $$("[data-win]").forEach(function(b){b.addEventListener("click",function(){windowAction(b.dataset.win)})});
   $("#navBack").addEventListener("click",goHome);
-  $("#navFwd").addEventListener("click",function(){openConversation("Fixing TypeScript Children Error","my-app")});
+  $("#navFwd").addEventListener("click",function(){openConversation("Fixing TypeScript Children Error","")});
   $("#toggleSidebar").addEventListener("click",toggleSidebar);
   $("#mobileMenu").addEventListener("click",function(e){e.stopPropagation();toggleSidebar()});
   $("#overviewBtn").addEventListener("click",function(e){e.stopPropagation();toggleRightPanel()});
@@ -4526,7 +4522,7 @@ function init(){
     var text=composerText().trim();
     if(!text&&!pendingAttachments.length)return;
     if(!enabledModels().length){toast("Connect a provider and enable a model first");openSettings("providers");return}
-    if(state.view!=="thread")openConversation(text?text.slice(0,48):"Attachment",state.project||"my-app");
+    if(state.view!=="thread")openConversation(text?text.slice(0,48):"Attachment",state.project||"");
     var th=$("#threadView");
     var lang=detectLang(text);
     var msg=document.createElement("div");msg.className="user-msg"+(lang==="ur"?" urdu-text":lang==="hi"?" hindi-text":"");

@@ -809,7 +809,7 @@ function normalizePermissionPreset(preset) {
   const p = String(preset || 'Turbo').trim().toLowerCase();
   if (p === 'turbo') return 'Turbo';
   if (p === 'auto') return 'Auto';
-  if (p === 'request review' || p === 'cautious') return 'Request Review';
+  if (p === 'request review' || p === 'cautious' || p === 'ask every time' || p === 'ask') return 'Request Review';
   if (p === 'default' || p === 'balanced') return 'Default';
   return 'Turbo';
 }
@@ -882,6 +882,8 @@ function resolveToolPermission(tool, settings = {}, args = {}, projectRoot = und
   }
   const override = explicit(cat);
   if (override === 'deny') return 'deny';
+  if (preset === 'Request Review') return 'ask';
+  if (preset === 'Turbo' && !(cat === 'term' && projectRoot !== undefined && isCommandOutsideProject(projectRoot, args))) return 'allow';
   // System-wide terminal safety: commands running outside the selected project folder ALWAYS ask permission first!
   if (cat === 'term' && projectRoot !== undefined && isCommandOutsideProject(projectRoot, args)) {
     return 'ask';

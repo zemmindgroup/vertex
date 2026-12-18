@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('vertex', {
     set: (patch) => ipcRenderer.invoke('settings:set', patch),
     setLogin: (value) => ipcRenderer.invoke('login:set', value),
   },
+  account: { delete: () => ipcRenderer.invoke('account:delete') },
   auth: {
     hasSavedSync: () => ipcRenderer.sendSync('login:hasSavedSync'),
     google: () => ipcRenderer.invoke('auth:google'),
@@ -57,6 +58,7 @@ contextBridge.exposeInMainWorld('vertex', {
     openFolder: () => ipcRenderer.invoke('project:openFolder'),
     tree: () => ipcRenderer.invoke('project:tree'),
     readFile: (relPath) => ipcRenderer.invoke('project:readFile', { relPath }),
+    writeFile: (relPath, text) => ipcRenderer.invoke('project:writeFile', { relPath, text }),
     parseAttachment: (payload) => ipcRenderer.invoke('project:parseAttachment', payload),
     revealFile: (relPath) => ipcRenderer.invoke('project:revealFile', { relPath }),
     openInExplorer: (path) => ipcRenderer.invoke('project:openInExplorer', { path }),
@@ -106,6 +108,5 @@ contextBridge.exposeInMainWorld('vertex', {
       ipcRenderer.invoke('mcp:approvalResponse', { requestId, approved }),
     onApprovalRequest: (fn) => ipcRenderer.on('mcp:approvalRequest', (_e, req) => fn(req)),
     onStatusChanged: (fn) => ipcRenderer.on('mcp:statusChanged', (_e, status) => fn(status)),
-    onDeviceCode: (fn) => ipcRenderer.on('mcp:deviceCode', (_e, info) => fn(info)),
   },
 });

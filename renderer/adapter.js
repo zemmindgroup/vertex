@@ -89,8 +89,38 @@
     '.worked-step-row{display:flex;align-items:center;gap:8px;line-height:1.45}',
     '.worked-step-row .ms{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;font-size:16px;line-height:1;flex:none}',
     '.profile .avatar img{width:100%;height:100%;object-fit:cover;border-radius:50%}',
+    '.vx-diff-view{overflow:auto;max-width:100%;border:1px solid var(--border);border-radius:12px;font-family:monospace;font-size:.82rem;line-height:1.55}',
+    '.vx-diff-line{white-space:pre-wrap;word-break:break-word;padding:2px 10px;min-width:0}',
+    '.vx-diff-line.add{background:rgba(63,185,80,.14)}.vx-diff-line.del{background:rgba(248,81,73,.14)}.vx-diff-line.hdr{opacity:.7;font-weight:600}',
+    '.diff-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;word-break:break-all}',
   ].join('\n');
   document.head.appendChild(styleEl);
+
+  /* Confirmation + feedback popups (window.prompt/confirm are blocked in Electron) */
+  function vertexModal(title, body, actions) {
+    return new Promise((resolve) => {
+      const ov=document.createElement('div');
+      ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px';
+      const card=document.createElement('div');
+      card.style.cssText='background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:18px;padding:22px;width:min(440px,100%);box-shadow:0 24px 70px rgba(0,0,0,.45)';
+      card.innerHTML='<div style="font-weight:650;font-size:1.05rem;margin-bottom:8px">'+esc(title)+'</div><div style="color:var(--muted);line-height:1.55;margin-bottom:16px">'+body+'</div>';
+      const row=document.createElement('div'); row.style.cssText='display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap';
+      actions.forEach(a=>{const b=document.createElement('button');b.type='button';b.className='btn';b.textContent=a.label;
+        if(a.primary)b.style.cssText='background:var(--accent);color:#0b1002;font-weight:650';
+        if(a.danger)b.style.cssText='background:#e5484d;color:#fff;font-weight:650';
+        b.onclick=()=>{ov.remove();resolve(a.value)};row.appendChild(b);});
+      card.appendChild(row); ov.appendChild(card); document.body.appendChild(ov);
+      ov.addEventListener('click',e=>{if(e.target===ov){ov.remove();resolve(null)}});
+      const ta=card.querySelector('textarea'); if(ta)ta.focus();
+    });
+  }
+  window.__vertexConfirm=(title,body,confirmLabel,danger)=>vertexModal(title,esc(body),[{label:'Cancel',value:false},{label:confirmLabel||'Confirm',value:true,primary:!danger,danger:!!danger}]);
+  window.__vertexFeedbackComment=async()=>{
+    const p=vertexModal('How was this response?','<textarea id="vfComment" rows="4" placeholder="Write your comment..." style="width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);font:inherit"></textarea>',[{label:'Cancel',value:null},{label:'Send feedback',value:'send',primary:true}]);
+    // read textarea before modal closes via observer hack: poll value
+    let last=''; const iv=setInterval(()=>{const t=document.querySelector('#vfComment'); if(t)last=t.value;},100);
+    const r=await p; clearInterval(iv); return r==='send'?last.trim():null;
+  };
   function fmtDuration(secs) {
     secs = Math.max(0, Math.round(secs));
     if (secs < 60) return secs + 's';
@@ -138,7 +168,7 @@
 
   /* ---------- settings + providers persistence ---------- */
   // Empty first run, immediately: no seeded model/conversations/projects.
-  for (const p of D.providers) { p.connected = false; p.key = ''; p.models = []; }
+  for (const p of D.providers) { p.connected = false; p.key = ''; p.models = []; if (D.state.model && D.state.model.providerId === id) D.state.model = null; p.models = []; }
   D.projects.length = 0;
   if (D.conversations) D.conversations.length = 0;
   if (D.fileIndex) D.fileIndex.length = 0;
@@ -150,8 +180,14 @@
   }
   const mockThread = document.querySelector('#threadView');
   if (mockThread) mockThread.innerHTML = '';
+  document.querySelectorAll('input[type="search"], input[placeholder*="Search" i]').forEach((el) => { el.value = ''; el.setAttribute('autocomplete', 'off'); });
   D.renderSidebar(); D.renderCompTop(); D.refreshModelLabel(); D.goHome();
 
+  D.normalizePreset = (preset) => { const p=String(preset||'Turbo').toLowerCase();
+    if(p==='cautious'||p==='request review'||p==='ask every time') return 'Request Review';
+    if(p==='balanced'||p==='default') return 'Default';
+    if(p==='auto') return 'Auto'; return 'Turbo'; };
+  let lastPresetSeen = null;
   function defaultTpForPreset(preset) {
     const p = D.normalizePreset ? D.normalizePreset(preset) : String(preset || 'Turbo');
     if (p === 'Turbo') return { read: 'Allow', edit: 'Allow', term: 'Allow', del: 'Allow' };
@@ -414,7 +450,12 @@
       sendKey: s.sendKey, queue: s.queue, dark: s.dark, light: s.light,
     };
   }
+  let settingsLoaded=false;
   function persistSettingsNow() {
+    if(!settingsLoaded) return;
+    const norm = D.normalizePreset(D.state.preset);
+    if (lastPresetSeen !== null && norm !== lastPresetSeen) D.state.toolPermissions = defaultTpForPreset(norm);
+    lastPresetSeen = norm;
     const snap = buildSettingsSnapshot();
     const json = JSON.stringify(snap);
     if (json !== lastSettingsJson) {
@@ -462,8 +503,9 @@
       const typed = input ? input.value.trim() : '';
       const key = typed && !typed.includes('•') ? typed : '';
       if (disc) {
+        if (!(await window.__vertexConfirm('Remove API key?', 'Remove the ' + p.name + ' API key? Its models will disappear from chat.', 'Remove', true))) return;
         await V.providers.disconnect(id);
-        p.connected = false; p.key = '';
+        p.connected = false; p.key = ''; p.models = []; if (D.state.model && D.state.model.providerId === id) D.state.model = null;
         D.refreshModelLabel(); D.renderSettingsPage('providers');
         D.toast(p.name + ' disconnected — its models left the chat selector');
         return;
@@ -542,9 +584,9 @@
       const old = label ? label.textContent : '';
       b.disabled = true; b.classList.add('loading');
       try {
-        const start = await V.auth.githubStart();
-        if (label) label.textContent = 'Code: ' + start.userCode;
-        D.toast('Browser mein ye code dalen: ' + start.userCode);
+        await V.auth.githubStart();
+        if (label) label.textContent = 'Browser mein Authorize karein…';
+        D.toast('Browser khul gaya hai — GitHub par Authorize dabayein');
         const profile = await V.auth.githubWait();
         window.__vertexSetProfile(profile);
         if (D.hideLogin) D.hideLogin();
@@ -630,6 +672,18 @@
   }
   new MutationObserver(() => renderProfile()).observe(document.body, { childList: true, subtree: true });
   window.__vertexSetProfile = (prof) => { currentProfile = prof || null; renderProfile(); };
+
+  let signOutConfirmed=false;
+  document.addEventListener('click', async (ev)=>{
+    const t=ev.target.closest('#signOutBtn, .menu-item, button');
+    if(!t || signOutConfirmed) return;
+    const label=(t.textContent||'').trim();
+    if(t.id!=='signOutBtn' && label!=='Sign Out' && label!=='Sign out') return;
+    ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
+    if(await window.__vertexConfirm('Sign out?', 'You will need to sign in again to use Vertex.', 'Sign out', false)){
+      signOutConfirmed=true; t.click(); setTimeout(()=>{signOutConfirmed=false},500);
+    }
+  }, true);
   window.__vertexSignOut = () => {
     currentProfile = null; renderProfile();
     V.settings.setLogin(null).catch(() => {});
@@ -1072,7 +1126,7 @@
     activeWork = work;
     return work;
   }
-  document.addEventListener('click', (ev) => {
+  document.addEventListener('click', async (ev) => {
     const openUrl = ev.target.closest('[data-open-url]');
     if (openUrl) {
       ev.preventDefault(); ev.stopPropagation();
@@ -1115,7 +1169,7 @@
     }
     const cBtn = ev.target.closest('[data-msg-comment]');
     if (cBtn) {
-      const comment = window.prompt('Your feedback about this response:');
+      const comment = await window.__vertexFeedbackComment();
       if (comment && currentConvId && V.chats && V.chats.setMessageFeedback) {
         const bar = cBtn.closest('.msg-actions'); const wrap = cBtn.closest('.agent-reply-wrap'); const msgIdx = wrap && wrap.dataset.msgIndex !== undefined ? Number(wrap.dataset.msgIndex) : -1;
         const on = bar && bar.querySelector('[data-msg-fb].on');
@@ -1649,7 +1703,7 @@
         + '<div class="a-btns"><button class="btn" data-ap="deny">Deny</button>'
         + '<button class="btn" data-ap="once">Allow Once</button>'
         + '<button class="btn btn-accent" data-ap="chat">Allow in This Chat</button></div>';
-      mountAboveComposer(card);
+      mountAboveComposer(card); notifyUser('Vertex — Approval needed', 'Vertex wants to run: ' + cmd);
       choice = await new Promise((resolve) => {
         card.addEventListener('click', (e) => {
           const b = e.target.closest('[data-ap]');
@@ -2171,8 +2225,9 @@
     if (res) { project = res; applyProject(true); D.openPanel('files'); }
   }
   document.addEventListener('click', (ev) => {
-    if (ev.target.closest('#newProjectBtn') || ev.target.closest('#addFolderBtn')) {
-      ev.preventDefault(); ev.stopPropagation(); openFolder();
+    const mi = ev.target.closest('.mi2');
+    if (ev.target.closest('#newProjectBtn') || ev.target.closest('#addFolderBtn') || (mi && (mi.dataset.label === 'New Project' || mi.textContent.trim() === 'New Project'))) {
+      ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation(); openFolder();
     }
   }, true);
   window.__vertexOnProjectSelect = function (name) {
@@ -2258,7 +2313,25 @@
       } else if (f.kind === 'binary' || f.truncated) {
         body.innerHTML = head + '<div style="padding:16px;opacity:.75">Preview is not available for this file (' + D.formatBytes(f.size) + ').</div>';
       } else {
-        body.innerHTML = head + '<div class="code-view">' + D.codePreviewHTML(relPath, f.text) + '</div>';
+        const working = !!activeWork;
+        body.innerHTML = head.replace('</div>', '<span class="sp" style="flex:1"></span><button class="icon-btn" id="fileEditBtn" ' + (working ? 'disabled' : '') + ' aria-label="Edit file" data-tip="' + (working ? 'AI is working — you cannot edit this file' : 'Edit file') + '"><span class="ms">edit</span></button></div>')
+          + '<div class="code-view" id="fileCodeView">' + D.codePreviewHTML(relPath, f.text) + '</div>'
+          + '<div id="fileEditWrap" hidden style="padding:12px"><textarea id="fileEditText" style="width:100%;min-height:55vh;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);font-family:monospace"></textarea>'
+          + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px"><button class="btn" id="fileEditCancel">Cancel</button><button class="btn btn-accent" id="fileEditSave">Save</button></div></div>';
+        const eb = $('#fileEditBtn', rp);
+        if (eb && !working) eb.addEventListener('click', () => {
+          $('#fileCodeView', rp).hidden = true; const w = $('#fileEditWrap', rp); w.hidden = false;
+          $('#fileEditText', rp).value = f.text || '';
+        });
+        const ec = $('#fileEditCancel', rp); if (ec) ec.addEventListener('click', () => window.__vertexOpenFile(relPath, rp));
+        const es = $('#fileEditSave', rp);
+        if (es) es.addEventListener('click', async () => {
+          const text = $('#fileEditText', rp).value;
+          await V.project.writeFile(relPath, text);
+          chatHistory.push({ role: 'user', content: '[User manually edited file ' + relPath + ' in the Files panel. Re-read it before making changes.]' });
+          D.toast('Saved ' + relPath);
+          window.__vertexOpenFile(relPath, rp);
+        });
       }
     } catch (e) {
       body.innerHTML = head + '<div style="padding:16px">⚠ ' + esc(errText(e)) + '</div>';
@@ -2518,36 +2591,8 @@
       if (anyConnecting && mcpPolls++ < 40) setTimeout(pollMcpStatus, 3000);
     } catch { /* backend not ready yet */ }
   }
-  let activeDeviceModal = null;
-  function closeDeviceModal() {
-    if (activeDeviceModal) { activeDeviceModal.remove(); activeDeviceModal = null; }
-  }
-  function showDeviceCodeModal(info) {
-    closeDeviceModal();
-    if (!info || !info.userCode) return;
-    copyTextReal(info.userCode, null, 'Code copied: ' + info.userCode);
-    const ov = document.createElement('div');
-    ov.className = 'overlay';
-    ov.style.cssText = 'align-items:center;z-index:9999';
-    ov.innerHTML = '<div class="modal-card" role="dialog" aria-label="Connect GitHub" style="max-width:440px;width:92%">'
-      + '<h3>Authorize GitHub</h3>'
-      + '<p>Enter this code in the GitHub page that just opened (already copied to clipboard):</p>'
-      + '<div style="display:flex;align-items:center;gap:10px;margin:14px 0;padding:12px 14px;border-radius:12px;background:var(--input);border:1px solid var(--border)">'
-      + '<code data-copy-text="' + esc(info.userCode) + '" title="Click to copy" style="cursor:pointer;user-select:all;font-size:1.35rem;font-weight:700;letter-spacing:2px;flex:1;text-align:center">' + esc(info.userCode) + '</code>'
-      + '<button class="btn" type="button" data-copy-text="' + esc(info.userCode) + '"><span class="ms">content_copy</span><span>Copy</span></button></div>'
-      + '<p style="font-size:.88rem;opacity:.8">Link: <a class="srv-link" data-open-url="' + esc(info.verificationUri || 'https://github.com/login/device') + '">' + esc(info.verificationUri || 'https://github.com/login/device') + '</a></p>'
-      + '<p style="display:flex;align-items:center;gap:8px;opacity:.85"><span class="vx-spinner"></span> Waiting for authorization… this window closes automatically when connected.</p>'
-      + '<div class="modal-btns"><button class="btn" type="button" data-close-dev>Close</button></div></div>';
-    document.body.appendChild(ov);
-    activeDeviceModal = ov;
-    ov.querySelector('[data-close-dev]').addEventListener('click', closeDeviceModal);
-  }
-  if (V.mcp.onDeviceCode) {
-    V.mcp.onDeviceCode((info) => showDeviceCodeModal(info));
-  }
   if (V.mcp.onStatusChanged) {
     V.mcp.onStatusChanged((status) => {
-      if (status && status.github && status.github.connected) closeDeviceModal();
       applyMcpStatus(status);
       refreshMcpViews();
     });
@@ -2811,7 +2856,7 @@
         + '<button class="btn btn-accent" data-ap="once">Allow Once</button>'
         + (req.outsideProject ? '' : '<button class="btn" data-ap="chat">Allow in This Chat</button>') + '</div>';
       openApprovals.set(req.requestId, card);
-      mountAboveComposer(card);
+      mountAboveComposer(card); notifyUser('Vertex — Approval needed', 'Vertex is waiting for your approval.');
       card.addEventListener('click', (e) => {
         const b = e.target.closest('[data-ap]');
         if (!b || card.dataset.handled) return;
@@ -2977,6 +3022,7 @@
       + '<div class="diff-head"><b style="font-weight:500">' + esc(c.path) + '</b>'
       + '<span style="color:var(--green)">+' + (c.added || 0) + '</span><span style="color:var(--red)">-' + (c.removed || 0) + '</span>'
       + '<span class="sp"></span></div>'
+      + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><button class="btn" data-reject-change="' + esc(c.id || '') + '">Reject this file</button><button class="btn btn-accent" data-accept-change="' + esc(c.id || '') + '">Accept this file</button><span style="flex:1"></span><button class="btn" data-reject-all>Reject all</button><button class="btn" data-accept-all>Accept all</button></div>'
       + '<div class="vx-diff-view">' + String(c.diff || '').split('\n').map((line) => {
         const cls = line.startsWith('+++') || line.startsWith('---') ? 'hdr'
           : line.startsWith('+') ? 'add'
@@ -3145,5 +3191,30 @@
   new MutationObserver(() => injectUpdatePrivacyCard())
     .observe(document.body, { childList: true, subtree: true });
 
-  loadState();
+
+  /* Real app version (installed + latest from database via update-check) */
+  (async()=>{ try{ const st=await V.updates.state(); const fill=()=>{const el=document.querySelector('#appVersionVal'); if(el&&st&&st.version)el.textContent=st.version;};
+    fill(); new MutationObserver(fill).observe(document.body,{childList:true,subtree:true});
+  }catch(e){} })();
+
+  document.addEventListener('click', async (ev)=>{
+    if(ev.target.closest('#feedbackSend')){
+      const t=document.querySelector('#feedbackText'); const comment=t?t.value.trim():'';
+      if(!comment) return;
+      ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
+      try{ await V.chats.setMessageFeedback(currentConvId||'feedback', -1, null, comment); D.toast('Thanks — feedback sent'); }
+      catch(e){ D.toast('Feedback could not be sent — check your connection'); }
+      if(D.renderSettingsPage) D.renderSettingsPage(D.state.settingsPage||'general');
+    }
+    if(ev.target.closest('#deleteAccountBtn')){
+      ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
+      if(await window.__vertexConfirm('Delete account?', 'This permanently deletes your account data, chats, API keys and MCP connections from this computer. This cannot be undone.', 'Delete account', true)){
+        try{ if(V.account&&V.account.delete) await V.account.delete(); }catch(e){}
+        location.reload();
+      }
+    }
+  }, true);
+
+  loadState().finally(()=>{settingsLoaded=true;});
 })();
+

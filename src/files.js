@@ -228,4 +228,10 @@ function parseAttachment({ name, mimeType, base64 }) {
   return classifyBuffer(String(name || 'attachment'), mimeType || '', buf);
 }
 
-module.exports = { readTree, readFile, parseAttachment, extractPdfText, extractDocxText, assertInside };
+function writeFile(root, relPath, text) {
+  const full = path.join(root, relPath); assertInside(root, full);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, String(text == null ? '' : text), 'utf8');
+  return { ok: true, path: relPath };
+}
+module.exports = { readTree, readFile, writeFile, parseAttachment, extractPdfText, extractDocxText, assertInside };

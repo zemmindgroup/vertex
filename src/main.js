@@ -205,6 +205,13 @@ function registerIpc() {
   });
   ipcMain.handle('update:install', () => require('./updater').installDownloaded());
   ipcMain.handle('update:state', () => ({ state: require('./updater').getState(), version: app.getVersion() }));
+  ipcMain.handle('account:delete', async () => {
+    const login = store.getLogin() || {};
+    try { await telemetry.deleteAccount({ email: login.email || '', userId: login.id || login.email || '' }); } catch {}
+    store.clearAll();
+    try { require('fs').rmSync(require('path').join(app.getPath('userData'), 'vertex-chats.json'), { force: true }); } catch {}
+    return true;
+  });
   ipcMain.handle('login:set', (_e, value) => { store.setLogin(value || null); return true; });
   ipcMain.handle('auth:google', async () => {
     const profile = await authApi.googleSignIn((url) => shell.openExternal(url));
@@ -517,6 +524,11 @@ function registerIpc() {
     if (!root) throw new Error('Open a project folder first.');
     return filesApi.readFile(root, relPath);
   });
+  ipcMain.handle('project:writeFile', (_e, { relPath, text }) => {
+    const root = store.getProjectPath();
+    if (!root) throw new Error('Open a project folder first.');
+    return filesApi.writeFile(root, relPath, text);
+  });
   ipcMain.handle('project:parseAttachment', (_e, payload) => {
     return filesApi.parseAttachment(payload || {});
   });
@@ -700,7 +712,6 @@ app.whenReady().then(() => {
   mcp = createMcpManager({
     store,
     openExternal: (url) => shell.openExternal(url),
-    onDeviceCode: (info) => { if (win && !win.isDestroyed()) win.webContents.send('mcp:deviceCode', info); },
     onStatusChanged: (st) => { if (win && !win.isDestroyed()) win.webContents.send('mcp:statusChanged', st); },
     homeDir: app.getPath('home'),
     dataDir: app.getPath('userData'),

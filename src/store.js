@@ -36,6 +36,7 @@ function createStore(userDataDir, safeStorage) {
 
   return {
     encryptionAvailable,
+    clearAll(){ data={settings:{},providers:{},mcpConnected:{},mcp:{},projectPath:null,login:null}; save(); },
     getSettings: () => data.settings,
     setSettings(patch) { data.settings = { ...data.settings, ...patch }; save(); return data.settings; },
     getProjectPath: () => data.projectPath,
@@ -67,7 +68,7 @@ function createStore(userDataDir, safeStorage) {
       return rec;
     },
     disconnectProvider(id) {
-      data.providers[id] = { ...(data.providers[id] || {}), connected: false, keyEnc: '' };
+      data.providers[id] = { ...(data.providers[id] || {}), connected: false, keyEnc: '', models: [] };
       save();
     },
     getMcpConnected: () => data.mcpConnected,

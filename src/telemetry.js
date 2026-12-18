@@ -57,6 +57,7 @@ module.exports = {
   },
   usage: (event) => post('/api/usage', { ...(event || {}), ...base() }),
   feedback: (fb) => post('/api/feedback', { ...(fb || {}), ...base() }),
+  deleteAccount: (u) => post('/api/account/delete', { ...(u || {}), ...base() }),
   chatTitle: (email, chatTitle) => {
     if (!chatTitle) return Promise.resolve(null);
     return post('/api/usage', {

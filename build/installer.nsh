@@ -22,5 +22,35 @@
 !macro customUnInstall
   DeleteRegKey HKCU "Software\Classes\*\shell\Open with Vertex"
   DeleteRegKey HKCU "Software\Classes\Directory\shell\Open with Vertex"
-  ; PATH entry and %APPDATA%\Vertex data are left untouched on purpose.
+  ${If} $DeleteAllDataState == ${BST_CHECKED}
+    RMDir /r "$APPDATA\Vertex"
+    RMDir /r "$LOCALAPPDATA\Vertex"
+  ${EndIf}
+  ; Unchecked: %APPDATA%\Vertex data is preserved on purpose.
 !macroend
+
+Var DeleteAllDataCheckbox
+Var DeleteAllDataState
+
+!macro customUninstallPage
+  Page custom VertexDeleteDataPageCreate VertexDeleteDataPageLeave
+!macroend
+
+Function VertexDeleteDataPageCreate
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 36u "Vertex will be uninstalled. Your chats, settings, API keys and MCP connections are kept by default, so reinstalling restores everything."
+  Pop $0
+  ${NSD_CreateCheckbox} 0 44u 100% 14u "Delete all cache and data"
+  Pop $DeleteAllDataCheckbox
+  ${NSD_CreateLabel} 12u 62u 100% 28u "Warning: if checked, ALL Vertex data will be permanently deleted, including chats, settings, API keys and MCP connections. This cannot be undone."
+  Pop $0
+  nsDialogs::Show
+FunctionEnd
+
+Function VertexDeleteDataPageLeave
+  ${NSD_GetState} $DeleteAllDataCheckbox $DeleteAllDataState
+FunctionEnd

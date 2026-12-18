@@ -117,73 +117,26 @@ async function googleSignIn(openExternal) {
 }
 
 
-/* GitHub sign-in: OAuth Device Flow (no client secret needed on desktop).
-   The user gets a short code, enters it on github.com/login/device,
-   and we poll until GitHub approves. Requires "Enable Device Flow"
-   checked in the GitHub OAuth App settings. */
-const GITHUB_CLIENT_ID = process.env.VERTEX_GITHUB_CLIENT_ID || 'Ov23liiaKQ6o90Zkl9PY';
-let githubPending = null;
-
+/* GitHub sign-in: direct OAuth browser authorization (no device code). */
+const { githubAuthorize } = require('./github-oauth');
+let githubPendingProfile = null;
 async function githubStart(openExternal) {
-  const res = await fetch('https://github.com/login/device/code', {
-    method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ client_id: GITHUB_CLIENT_ID, scope: 'read:user user:email' }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.device_code) {
-    throw new Error('GitHub login start nahi hua. OAuth App settings mein "Enable Device Flow" on karein.');
-  }
-  githubPending = {
-    deviceCode: data.device_code,
-    interval: Math.max(5, data.interval || 5),
-    expiresAt: Date.now() + (data.expires_in || 900) * 1000,
-  };
-  openExternal(data.verification_uri_complete || data.verification_uri || 'https://github.com/login/device');
-  return { userCode: data.user_code, verificationUri: data.verification_uri };
+  githubPendingProfile = (async () => {
+    const token = await githubAuthorize({ scope: 'read:user user:email', openExternal });
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'Vertex' };
+    const user = await (await fetch('https://api.github.com/user', { headers })).json();
+    let email = user.email || '';
+    if (!email) {
+      const emails = await (await fetch('https://api.github.com/user/emails', { headers })).json().catch(() => []);
+      email = (Array.isArray(emails) && (emails.find((e) => e.primary) || emails[0])?.email) || '';
+    }
+    return { provider: 'github', name: user.name || user.login || '', email, picture: user.avatar_url || '', signedInAt: new Date().toISOString() };
+  })();
+  githubPendingProfile.catch(() => {});
+  return { browserOpened: true };
 }
-
 async function githubWait() {
-  if (!githubPending) throw new Error('GitHub login pehle start karein.');
-  const { deviceCode, expiresAt } = githubPending; let interval = githubPending.interval;
-  while (Date.now() < expiresAt) {
-    await new Promise((r) => setTimeout(r, interval * 1000));
-    let res;
-    try { res = await fetch('https://github.com/login/oauth/access_token', {
-      method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        client_id: GITHUB_CLIENT_ID,
-        device_code: deviceCode,
-        grant_type: 'urn:ietf:params:oauth:grant-type:device-code',
-      }),
-    }); } catch { continue; }
-    const data = await res.json().catch(() => ({}));
-    if (data.error === 'slow_down') interval += 5;
-    if (data.access_token) {
-      githubPending = null;
-      const headers = { Authorization: `Bearer ${data.access_token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'Vertex' };
-      const user = await (await fetch('https://api.github.com/user', { headers })).json();
-      let email = user.email || '';
-      if (!email) {
-        const emails = await (await fetch('https://api.github.com/user/emails', { headers })).json().catch(() => []);
-        email = (Array.isArray(emails) && (emails.find((e) => e.primary) || emails[0])?.email) || '';
-      }
-      return {
-        provider: 'github',
-        name: user.name || user.login || '',
-        email,
-        picture: user.avatar_url || '',
-        signedInAt: new Date().toISOString(),
-      };
-    }
-    if (data.error && data.error !== 'authorization_pending' && data.error !== 'slow_down') {
-      githubPending = null;
-      throw new Error('GitHub login fail: ' + data.error);
-    }
-  }
-  githubPending = null;
-  throw new Error('GitHub login ka time khatam ho gaya. Dobara try karein.');
+  if (!githubPendingProfile) throw new Error('GitHub login pehle start karein.');
+  try { return await githubPendingProfile; } finally { githubPendingProfile = null; }
 }
-
 module.exports = { googleSignIn, googleConfig, githubStart, githubWait };

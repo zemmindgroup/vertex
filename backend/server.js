@@ -129,6 +129,17 @@ async function handleRequest(req, res, getDb) {
       }
 
       if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+      if (url.pathname === '/api/github/exchange') {
+        const raw = await readBody(req).catch(() => ({}));
+        const secret = process.env.VERTEX_GITHUB_CLIENT_SECRET || '';
+        const clientId = process.env.VERTEX_GITHUB_CLIENT_ID || 'Ov23liiaKQ6o90Zkl9PY';
+        if (!secret) return send(res, 503, { error: 'GitHub connect setup incomplete: Vercel mein VERTEX_GITHUB_CLIENT_SECRET set karein aur GitHub OAuth App callback URL http://localhost/callback rakhein.' });
+        if (!raw.code || !/^http:\/\/(127\.0\.0\.1|localhost):\d+\/callback$/.test(String(raw.redirectUri||''))) return send(res, 400, { error: 'invalid exchange request' });
+        const gh = await fetch('https://github.com/login/oauth/access_token', { method:'POST', headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({client_id:clientId,client_secret:secret,code:String(raw.code),redirect_uri:String(raw.redirectUri),code_verifier:String(raw.codeVerifier||'')}).toString() });
+        const out = await gh.json().catch(()=>({}));
+        if (!out.access_token) return send(res, 401, { error: 'GitHub authorization failed: '+(out.error_description||out.error||gh.status) });
+        return send(res, 200, { ok:true, access_token: out.access_token });
+      }
       const data = clean(await readBody(req)) || {};
       if (!db) return send(res, 503, { error: 'database not configured' });
 
@@ -175,6 +186,11 @@ async function handleRequest(req, res, getDb) {
         return send(res, 200, { ok: true });
       }
 
+      if (url.pathname === '/api/account/delete') {
+        const email = String(data.email || ''); const userId = String(data.userId || '');
+        if (email || userId) { await db.collection('users').deleteMany({ $or: [{ email }, { id: userId }, { userId }] }); }
+        return send(res, 200, { ok: true });
+      }
       if (url.pathname === '/api/feedback') {
         const rating = data.rating === 'good' || data.feedback === 'up' ? 'good' : data.rating === 'bad' || data.feedback === 'down' ? 'bad' : '';
         if (!rating && !data.comment) return send(res, 400, { error: 'rating good/bad or comment required' });

@@ -465,12 +465,13 @@ class HttpClient {
                 grant_types: ['authorization_code', 'refresh_token'],
                 response_types: ['code'],
                 token_endpoint_auth_method: 'none',
+                ...(scopes ? { scope: scopes } : {}),
               }),
             });
             const regJson = await reg.json().catch(() => ({}));
             if (!reg.ok || !regJson.client_id) {
               server.close();
-              reject(new Error('MCP client registration was refused by this service (' + reg.status + '). It may need a pre-registered OAuth client.'));
+              reject(new Error('MCP client registration was refused by this service (' + reg.status + (regJson.error_description ? ': ' + regJson.error_description : '') + '). This service only allows pre-approved OAuth clients, so Vertex cannot connect it until Zemmind Group registers Vertex with them.'));
               return;
             }
             clientId = regJson.client_id;
@@ -701,10 +702,9 @@ const GITHUB_TOOLS = [
 ];
 
 class GitHubMcpClient {
-  constructor({ store, openExternal, onDeviceCode, getProjectPath, fetchImpl }) {
+  constructor({ store, openExternal, getProjectPath, fetchImpl }) {
     this.store = store;
     this.openExternal = openExternal;
-    this.onDeviceCode = onDeviceCode;
     this.getProjectPath = getProjectPath;
     this.fetchImpl = fetchImpl || fetch;
     const saved = store ? store.getMcpSecret('github') : null;
@@ -752,63 +752,19 @@ class GitHubMcpClient {
         return { login: this.login };
       } catch (e) {
         if (opts.preserveOnFail) throw e;
-        // Token revoked: re-authorize via browser Device Flow.
+        // Token revoked: re-authorize via direct browser OAuth.
         this.token = '';
       }
     }
     if (opts.preserveOnFail) {
       throw new Error('GitHub token missing — click Connect to sign in.');
     }
-    let startRes;
-    try {
-      startRes = await this.fetchImpl('https://github.com/login/device/code', {
-        method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ client_id: GITHUB_MCP_CLIENT_ID, scope: 'repo read:user user:email' }).toString(),
-      });
-    } catch {
-      throw new Error('No internet connection — GitHub login start nahi ho saka.');
-    }
-    const start = await startRes.json().catch(() => ({}));
-    if (!startRes.ok || !start.device_code) {
-      const detail = start.error_description || start.error || startRes.status;
-      throw new Error('GitHub OAuth start nahi ho saka (' + detail + '). GitHub OAuth App mein "Enable Device Flow" on karein, phir dobara Connect dabayein.');
-    }
-    const verificationUri = start.verification_uri_complete || start.verification_uri || 'https://github.com/login/device';
-    if (this.onDeviceCode) {
-      try { this.onDeviceCode({ id: 'github', userCode: start.user_code, verificationUri }); } catch { /* noop */ }
-    }
-    if (this.openExternal) this.openExternal(verificationUri);
-    let interval = Math.max(5, start.interval || 5);
-    const expiresAt = Date.now() + (start.expires_in || 900) * 1000;
-    while (Date.now() < expiresAt) {
-      await new Promise((r) => setTimeout(r, interval * 1000));
-      let pollRes;
-      try { pollRes = await this.fetchImpl('https://github.com/login/oauth/access_token', {
-        method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          client_id: GITHUB_MCP_CLIENT_ID,
-          device_code: start.device_code,
-          grant_type: 'urn:ietf:params:oauth:grant-type:device-code',
-        }),
-      }); } catch { continue; } // transient network error: keep polling
-      const data = await pollRes.json().catch(() => ({}));
-      if (data.error === 'slow_down') interval += 5;
-      if (data.access_token) {
-        this.token = data.access_token;
-        const me = await this.api('/user');
-        this.login = me.login || '';
-        if (this.store) {
-          this.store.saveMcp('github', { secret: { githubToken: this.token, login: this.login } });
-        }
-        return { login: this.login };
-      }
-      if (data.error && data.error !== 'authorization_pending' && data.error !== 'slow_down') {
-        throw new Error('GitHub authorization cancelled or failed: ' + data.error);
-      }
-    }
-    throw new Error('GitHub authorization timed out — dobara Connect dabayein.');
+    const { githubAuthorize } = require('./github-oauth');
+    this.token = await githubAuthorize({ scope: 'repo read:user user:email', openExternal: this.openExternal, fetchImpl: this.fetchImpl });
+    const me = await this.api('/user');
+    this.login = me.login || '';
+    if (this.store) this.store.saveMcp('github', { secret: { githubToken: this.token, login: this.login } });
+    return { login: this.login };
   }
 
   async listTools() { return GITHUB_TOOLS; }
@@ -934,7 +890,6 @@ function parseCustomEnv(envText) {
 function createMcpManager(opts) {
   const store = opts.store;
   const openExternal = opts.openExternal;
-  const onDeviceCode = opts.onDeviceCode;
   const onStatusChanged = opts.onStatusChanged;
   const clients = new Map(); // id -> {client, tools, def}
   const connecting = new Map();
@@ -1000,7 +955,7 @@ function createMcpManager(opts) {
         tools = BUILTIN_TOOLS;
       } else if (def.kind === 'github-oauth') {
         client = new GitHubMcpClient({
-          store, openExternal, onDeviceCode,
+          store, openExternal,
           getProjectPath: () => store.getProjectPath(),
         });
         await client.initialize({ preserveOnFail: !!connectOpts.preserveOnFail });
