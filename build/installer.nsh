@@ -2,7 +2,19 @@
 ; Default per-user install: %LOCALAPPDATA%\Programs\Vertex (no admin).
 ; Choosing "all users" in the wizard installs to Program Files.
 ; User data always stays in %APPDATA%\Vertex and is NOT deleted on
-; uninstall or update (chats, keys, MCP tokens, cache preserved).
+; uninstall or update (chats, keys, MCP tokens, cache preserved),
+; unless the user checks "Delete all cache and data" while uninstalling.
+;
+; NOTE: electron-builder includes this file in the script header, BEFORE
+; MUI2/LogicLib are loaded by installer.nsi. The page functions below are
+; parsed immediately, so nsDialogs (which itself includes LogicLib.nsh and
+; WinMessages.nsh, giving ${If}, ${NSD_*} and ${BST_CHECKED}) must be
+; included here first. Without it makensis fails: Invalid command: "${If}".
+
+!include "nsDialogs.nsh"
+
+Var DeleteAllDataCheckbox
+Var DeleteAllDataState
 
 !macro customInstall
   ; "Open with Vertex" Explorer context menu (files + folders)
@@ -23,20 +35,27 @@
   DeleteRegKey HKCU "Software\Classes\*\shell\Open with Vertex"
   DeleteRegKey HKCU "Software\Classes\Directory\shell\Open with Vertex"
   ${If} $DeleteAllDataState == ${BST_CHECKED}
+    ; Always delete the current user's data, even for all-users installs
+    ; (where $APPDATA would otherwise point at ProgramData).
+    SetShellVarContext current
     RMDir /r "$APPDATA\Vertex"
     RMDir /r "$LOCALAPPDATA\Vertex"
   ${EndIf}
-  ; Unchecked: %APPDATA%\Vertex data is preserved on purpose.
+  ; Unchecked (or silent uninstall/update): %APPDATA%\Vertex data is
+  ; preserved on purpose, so reinstalling restores everything.
 !macroend
 
-Var DeleteAllDataCheckbox
-Var DeleteAllDataState
-
-!macro customUninstallPage
-  Page custom VertexDeleteDataPageCreate VertexDeleteDataPageLeave
+; electron-builder inserts customUninstallPage AFTER MUI_UNPAGE_INSTFILES,
+; which is too late: the uninstall section (and customUnInstall above) has
+; already run before the user could tick the box. So the delete-data page is
+; added through customUnWelcomePage instead, right after the welcome page
+; and before the install-files page.
+!macro customUnWelcomePage
+  !insertmacro MUI_UNPAGE_WELCOME
+  Page custom un.VertexDeleteDataPageCreate un.VertexDeleteDataPageLeave
 !macroend
 
-Function VertexDeleteDataPageCreate
+Function un.VertexDeleteDataPageCreate
   nsDialogs::Create 1018
   Pop $0
   ${If} $0 == error
@@ -51,6 +70,6 @@ Function VertexDeleteDataPageCreate
   nsDialogs::Show
 FunctionEnd
 
-Function VertexDeleteDataPageLeave
+Function un.VertexDeleteDataPageLeave
   ${NSD_GetState} $DeleteAllDataCheckbox $DeleteAllDataState
 FunctionEnd
