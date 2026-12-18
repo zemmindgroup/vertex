@@ -94,6 +94,13 @@ async function handleRequest(req, res, getDb) {
         return send(res, 200, { ok: true, db: !!db, service: 'vertex-backend', ...(db ? {} : { dbError: global.__vertexDbError || (process.env.MONGODB_URI ? 'connect failed' : 'MONGODB_URI not set') }) });
       }
 
+      if (url.pathname === '/api/latest' && req.method === 'GET') {
+        const fallback = { ok: true, version: null, windowsUrl: 'https://vertex.zemmind.com/downloads/VertexInstaller.exe', macUrl: 'https://vertex.zemmind.com/downloads/Vertex.dmg' };
+        if (!db) return send(res, 200, fallback);
+        const latest = await db.collection('app_updates').find({}).sort({ releaseDate: -1 }).limit(1).toArray().then(r=>r[0]||null).catch(()=>null);
+        if (!latest) return send(res, 200, fallback);
+        return send(res, 200, { ok:true, version:latest.version||null, windowsUrl:latest.windowsUrl||latest.downloadUrl||fallback.windowsUrl, macUrl:latest.macUrl||fallback.macUrl, releaseNotes:latest.releaseNotes||'', mandatory:!!latest.mandatory, releaseDate:latest.releaseDate||null });
+      }
       if (url.pathname === '/api/update-check' && req.method === 'GET') {
         const current = url.searchParams.get('version') || '0.0.0';
         if (!db) return send(res, 200, { ok: true, db: false, updateAvailable: false, currentVersion: current });
@@ -125,7 +132,12 @@ async function handleRequest(req, res, getDb) {
         const feedbackBad = await count('feedback', { rating: 'bad' });
         const recentFeedback = await db.collection('feedback').find({}).sort({ at: -1 }).limit(10).toArray().then(r => r.map(f => ({ rating: f.rating, comment: f.comment || '', chatTitle: f.chatTitle || '', model: f.model || '', at: f.at }))).catch(() => []);
         const latest = await db.collection('app_updates').find({}).sort({ releaseDate: -1 }).limit(1).toArray().then(r => r[0] || null).catch(() => null);
-        return send(res, 200, { ok: true, users, downloads, usageEvents, feedback: { good: feedbackGood, bad: feedbackBad, recent: recentFeedback }, latestUpdate: latest ? { version: latest.version, downloadUrl: latest.downloadUrl, mandatory: !!latest.mandatory } : null });
+        const userList = await db.collection('users').find({}).sort({ lastSeenAt: -1 }).limit(200).toArray().then(r=>r.map(u=>({name:u.name||'',email:u.email||'',picture:u.picture||'',provider:u.provider||'',appVersion:u.appVersion||'',os:u.os||'',sessionCount:u.sessionCount||0,totalUsageMinutes:u.totalUsageMinutes||0,firstSeenAt:u.firstSeenAt||null,lastSeenAt:u.lastSeenAt||null}))).catch(()=>[]);
+        const events = await db.collection('usage_events').find({}).sort({ at: -1 }).limit(2000).toArray().catch(()=>[]);
+        const tally=(k)=>{const m={};for(const e of events){const v=e[k];if(v)m[v]=(m[v]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count).slice(0,20)};
+        const contact = await db.collection('contact_inquiries').find({}).sort({ at: -1 }).limit(50).toArray().then(r=>r.map(c=>({name:c.name||'',email:c.email||'',subject:c.subject||'',message:c.message||'',at:c.at}))).catch(()=>[]);
+        const recentDownloads = await db.collection('downloads').find({}).sort({ at: -1 }).limit(20).toArray().then(r=>r.map(d=>({appVersion:d.appVersion||'',os:d.os||'',source:d.source||'',at:d.at}))).catch(()=>[]);
+        return send(res, 200, { ok: true, users, downloads, usageEvents, userList, providers:tally('provider'), models:tally('model'), mcps:tally('mcp'), tools:tally('tool'), contact, recentDownloads, feedback: { good: feedbackGood, bad: feedbackBad, recent: recentFeedback }, latestUpdate: latest ? { version: latest.version, downloadUrl: latest.downloadUrl, windowsUrl:latest.windowsUrl||latest.downloadUrl, macUrl:latest.macUrl||'', releaseNotes:latest.releaseNotes||'', mandatory: !!latest.mandatory, releaseDate:latest.releaseDate||null } : null });
       }
 
       if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
@@ -191,6 +203,13 @@ async function handleRequest(req, res, getDb) {
         if (email || userId) { await db.collection('users').deleteMany({ $or: [{ email }, { id: userId }, { userId }] }); }
         return send(res, 200, { ok: true });
       }
+      if (url.pathname === '/api/contact') {
+        const name=String(data.name||'').slice(0,120), email=String(data.email||'').slice(0,200), subject=String(data.subject||'').slice(0,200);
+        const message=String((data.text||data.body||'')).slice(0,4000);
+        if(!name||!email||!message) return send(res,400,{error:'name, email and message required'});
+        await db.collection('contact_inquiries').insertOne({name,email,subject,message,at:new Date()});
+        return send(res,200,{ok:true});
+      }
       if (url.pathname === '/api/feedback') {
         const rating = data.rating === 'good' || data.feedback === 'up' ? 'good' : data.rating === 'bad' || data.feedback === 'down' ? 'bad' : '';
         if (!rating && !data.comment) return send(res, 400, { error: 'rating good/bad or comment required' });
@@ -213,7 +232,7 @@ async function handleRequest(req, res, getDb) {
         if (url.pathname === '/api/admin/set-update') {
           const version = String(data.version || '').replace(/^v/i, '');
           if (!/^\d+\.\d+\.\d+$/.test(version)) return send(res, 400, { error: 'version like 0.1.1 required' });
-          const doc = { version, downloadUrl: String(data.downloadUrl || RELEASE_URL).slice(0, 500), releaseNotes: String(data.releaseNotes || '').slice(0, 2000), mandatory: !!data.mandatory, releaseDate: new Date() };
+          const doc = { version, downloadUrl: String(data.windowsUrl || data.downloadUrl || RELEASE_URL).slice(0, 500), windowsUrl: String(data.windowsUrl || data.downloadUrl || RELEASE_URL).slice(0, 500), macUrl: String(data.macUrl || '').slice(0, 500), releaseNotes: String(data.releaseNotes || '').slice(0, 2000), mandatory: !!data.mandatory, releaseDate: new Date() };
           await db.collection('app_updates').updateOne({ _id: 'latest' }, { $set: doc }, { upsert: true });
           return send(res, 200, { ok: true, ...doc });
         }
