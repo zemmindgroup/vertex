@@ -13,8 +13,15 @@
 
 !include "nsDialogs.nsh"
 
+; The delete-data page only exists in the uninstaller. Guard its vars and
+; functions with BUILD_UNINSTALLER: electron-builder compiles this header
+; twice (installer + uninstaller, warnings as errors), and un.* functions
+; defined but not referenced by an UninstPage in a pass fail the build
+; with warning 6010.
+!ifdef BUILD_UNINSTALLER
 Var DeleteAllDataCheckbox
 Var DeleteAllDataState
+!endif
 
 !macro customInstall
   ; "Open with Vertex" Explorer context menu (files + folders)
@@ -52,9 +59,13 @@ Var DeleteAllDataState
 ; and before the install-files page.
 !macro customUnWelcomePage
   !insertmacro MUI_UNPAGE_WELCOME
-  Page custom un.VertexDeleteDataPageCreate un.VertexDeleteDataPageLeave
+  ; UninstPage, not Page: "Page custom un...." registers an installer page,
+  ; leaving the un.* functions unreferenced in the uninstaller build
+  ; (warning 6010, treated as error).
+  UninstPage custom un.VertexDeleteDataPageCreate un.VertexDeleteDataPageLeave
 !macroend
 
+!ifdef BUILD_UNINSTALLER
 Function un.VertexDeleteDataPageCreate
   nsDialogs::Create 1018
   Pop $0
@@ -73,3 +84,4 @@ FunctionEnd
 Function un.VertexDeleteDataPageLeave
   ${NSD_GetState} $DeleteAllDataCheckbox $DeleteAllDataState
 FunctionEnd
+!endif
