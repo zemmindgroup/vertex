@@ -8,6 +8,7 @@
    For installed apps Google treats the client secret as non-confidential;
    PKCE is what protects the flow. */
 const http = require('http');
+const { listenLoopback } = require('./loopback');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -67,7 +68,7 @@ async function googleSignIn(openExternal) {
       resolve({ code: gotCode, redirectUri: `http://localhost:${port}` });
     });
     server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    listenLoopback(server, () => {
       const port = server.address().port;
       const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
         client_id: clientId,

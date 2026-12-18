@@ -14,6 +14,7 @@
  */
 const { spawn } = require('child_process');
 const http = require('http');
+const { listenLoopback } = require('./loopback');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -445,7 +446,7 @@ class HttpClient {
         resolve({ code: got, redirectUri: `http://localhost:${port}/callback` });
       });
       server.on('error', reject);
-      server.listen(0, '127.0.0.1', async () => {
+      listenLoopback(server, async () => {
         try {
           const port = server.address().port;
           const redirect = `http://localhost:${port}/callback`;

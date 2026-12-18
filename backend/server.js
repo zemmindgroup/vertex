@@ -141,6 +141,7 @@ async function handleRequest(req, res, getDb) {
       }
 
       if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+      if (url.pathname === '/api/github/status' && req.method === 'GET') return send(res, 200, { configured: !!process.env.VERTEX_GITHUB_CLIENT_SECRET });
       if (url.pathname === '/api/github/exchange') {
         const raw = await readBody(req).catch(() => ({}));
         const secret = process.env.VERTEX_GITHUB_CLIENT_SECRET || '';

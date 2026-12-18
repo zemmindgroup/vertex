@@ -9,6 +9,7 @@
    (GitHub allows any localhost port, but the host must match exactly:
    sending 127.0.0.1 against a localhost callback fails redirect_uri). */
 const http = require('http');
+const { listenLoopback } = require('./loopback');
 const crypto = require('crypto');
 
 const CLIENT_ID = (process.env.VERTEX_GITHUB_CLIENT_ID || 'Ov23liiaKQ6o90Zkl9PY').trim();
@@ -35,13 +36,29 @@ async function exchangeCode({ code, redirectUri, verifier, fetchImpl }) {
     body: JSON.stringify({ code, redirectUri, codeVerifier: verifier }),
   }).catch(() => null);
   const data = res ? await res.json().catch(() => ({})) : {};
-  if (!res || !data.access_token) {
-    throw new Error(data.error || 'GitHub sign-in failed. Please try again.');
+  if (!res) throw new Error('Could not reach the Vertex server. Check your internet connection and try again.');
+  if (!data.access_token) {
+    throw new Error(res.status === 503
+      ? 'GitHub sign-in is not configured on the Vertex server yet (missing VERTEX_GITHUB_CLIENT_SECRET in Vercel). Please try again later.'
+      : (data.error || 'GitHub sign-in failed. Please try again.'));
   }
   return data.access_token;
 }
 
-function githubAuthorize({ scope, openExternal, fetchImpl }) {
+async function assertConfigured(fetchImpl) {
+  if (process.env.VERTEX_GITHUB_CLIENT_SECRET) return;
+  const f = fetchImpl || fetch;
+  try {
+    const res = await f(BACKEND + '/api/github/status');
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.configured === false) {
+      throw new Error('GitHub sign-in is not configured on the Vertex server yet (missing VERTEX_GITHUB_CLIENT_SECRET in Vercel). Please try again later.');
+    }
+  } catch (e) { if (/not configured/.test(e.message)) throw e; /* offline/old backend: proceed, exchange will report clearly */ }
+}
+
+async function githubAuthorize({ scope, openExternal, fetchImpl }) {
+  await assertConfigured(fetchImpl);
   const verifier = b64url(crypto.randomBytes(32));
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
   const state = b64url(crypto.randomBytes(16));
@@ -67,7 +84,7 @@ function githubAuthorize({ scope, openExternal, fetchImpl }) {
       } catch (e) { page('Failed', 'Return to Vertex for details.'); finish(reject, e); }
     });
     server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    listenLoopback(server, () => {
       const redirectUri = `http://localhost:${server.address().port}/callback`;
       const authUrl = 'https://github.com/login/oauth/authorize?' + new URLSearchParams({
         client_id: CLIENT_ID, redirect_uri: redirectUri, scope, state,
