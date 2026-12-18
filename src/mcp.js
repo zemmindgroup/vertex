@@ -20,7 +20,7 @@ const path = require('path');
 
 const PROTOCOL_VERSION = '2025-03-26';
 const CLIENT_INFO = { name: 'Vertex', version: '0.1.0' };
-const GITHUB_MCP_CLIENT_ID = process.env.VERTEX_GITHUB_CLIENT_ID || 'Ov23liiaKQ6o90Zkl9PY';
+const GITHUB_MCP_CLIENT_ID = (process.env.VERTEX_GITHUB_CLIENT_ID || 'Ov23liiaKQ6o90Zkl9PY').trim();
 const GITHUB_PERMISSIONS_URL = `https://github.com/settings/connections/applications/${GITHUB_MCP_CLIENT_ID}`;
 
 /* Only genuinely connectable MCPs are listed: built-in, local npx packages,
@@ -763,15 +763,16 @@ class GitHubMcpClient {
     try {
       startRes = await this.fetchImpl('https://github.com/login/device/code', {
         method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ client_id: GITHUB_MCP_CLIENT_ID, scope: 'repo read:user user:email' }),
+        headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ client_id: GITHUB_MCP_CLIENT_ID, scope: 'repo read:user user:email' }).toString(),
       });
     } catch {
       throw new Error('No internet connection — GitHub login start nahi ho saka.');
     }
     const start = await startRes.json().catch(() => ({}));
     if (!startRes.ok || !start.device_code) {
-      throw new Error('GitHub OAuth start nahi ho saka. Dobara try karein.');
+      const detail = start.error_description || start.error || startRes.status;
+      throw new Error('GitHub OAuth start nahi ho saka (' + detail + '). GitHub OAuth App mein "Enable Device Flow" on karein, phir dobara Connect dabayein.');
     }
     const verificationUri = start.verification_uri_complete || start.verification_uri || 'https://github.com/login/device';
     if (this.onDeviceCode) {
@@ -1044,6 +1045,7 @@ function createMcpManager(opts) {
       throw e;
     } finally {
       connecting.delete(id);
+      emitStatus();
     }
   }
 

@@ -2222,6 +2222,17 @@
   document.addEventListener('click', (ev) => {
     if (ev.target.closest('#vertexOpenFolder')) openFolder();
   });
+  // Folder expand/collapse: single delegated handler (capture) so repeated
+  // panel re-renders/wiring can never double-toggle and cancel the click.
+  document.addEventListener('click', (ev) => {
+    const row = ev.target.closest && ev.target.closest('.t-row[data-folder]');
+    if (!row) return;
+    const kids = row.nextElementSibling;
+    if (!kids || !kids.classList.contains('kids')) return;
+    ev.preventDefault(); ev.stopPropagation();
+    kids.hidden = !kids.hidden;
+    row.classList.toggle('open', !kids.hidden);
+  }, true);
 
   window.__vertexOpenFile = async function (relPath, rp) {
     const head = '<div class="editor-head"><button class="icon-btn" id="editorBack" aria-label="Back to files" data-tip="Back to files"><span class="ms">arrow_back</span></button>'
@@ -2649,6 +2660,9 @@
       D.toast(errText(e));
       refreshMcpViews();
       return false;
+    } finally {
+      // Loader must never stick: refresh from real status once connect settles.
+      pollMcpStatus();
     }
   }
 
@@ -2859,6 +2873,8 @@
         const blob = new Blob(chunks, { type: recordedMime || 'audio/webm' });
         if (blob.size < 1800) { D.toast('Recording was too short — press the mic, speak clearly, then press again.'); return; }
         mic.classList.add('transcribing');
+        const sendBtnEl = document.querySelector('#sendBtn');
+        if (sendBtnEl) { sendBtnEl.disabled = true; sendBtnEl.setAttribute('aria-disabled','true'); sendBtnEl.style.opacity='.45'; sendBtnEl.style.pointerEvents='none'; }
         const prevText = ($('#composerInput') ? $('#composerInput').innerText.trim() : '');
         D.setComposerText('Transcribing…');
         try {
@@ -2877,7 +2893,11 @@
         } catch (e) {
           D.setComposerText(prevText && prevText !== 'Transcribing…' ? prevText : '');
           D.toast(errText(e));
-        } finally { mic.classList.remove('transcribing'); }
+        } finally {
+          mic.classList.remove('transcribing');
+          const sb = document.querySelector('#sendBtn');
+          if (sb) { sb.disabled = false; sb.removeAttribute('aria-disabled'); sb.style.opacity=''; sb.style.pointerEvents=''; }
+        }
       };
       recorder.start(250);
       mic.classList.add('recording'); // red button + waveform from the design
