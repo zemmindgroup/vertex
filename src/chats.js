@@ -25,6 +25,8 @@ function sanitizeMessage(m) {
     ts: Number(m.ts) || Date.now(),
     ...(m.steps ? { steps: cleanText(m.steps, 2000) } : {}),
     ...(fb ? { feedback: fb } : {}),
+    ...(m.provider ? { provider: cleanText(m.provider, 120) } : {}),
+    ...(m.model ? { model: cleanText(m.model, 200) } : {}),
   };
 }
 function sanitizeConversation(c) {

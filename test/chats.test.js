@@ -75,8 +75,10 @@ test('chats: message feedback (up/down/clear) persists across reload', () => {
   const store = createChatStore(dir);
   const conv = store.createConversation({ title: 'Feedback chat' });
   store.appendMessage(conv.id, { role: 'user', text: 'hello', ts: 1000 });
-  store.appendMessage(conv.id, { role: 'assistant', text: 'hi there', ts: 2000 });
+  store.appendMessage(conv.id, { role: 'assistant', text: 'hi there', ts: 2000, provider: 'Groq', model: 'llama-3.3-70b' });
 
+  assert.equal(createChatStore(dir).getState().conversations[0].messages[1].provider, 'Groq');
+  assert.equal(createChatStore(dir).getState().conversations[0].messages[1].model, 'llama-3.3-70b');
   assert.ok(store.setMessageFeedback(conv.id, 1, 'up'));
   assert.equal(createChatStore(dir).getState().conversations[0].messages[1].feedback, 'up');
 

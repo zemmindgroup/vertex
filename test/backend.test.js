@@ -6,7 +6,7 @@ const { createServer, clean, compareVersions } = require('../backend/server');
 /* Minimal in-memory MongoDB fake: collections with updateOne/insertOne/find. */
 function fakeDb(seed = {}) {
   const data = { users: [], usage_events: [], app_updates: [], ...seed };
-  const match = (doc, q) => Object.entries(q).every(([k, v]) => doc[k] === v);
+  const match = (doc, q) => Object.entries(q).every(([k, v]) => k === '$or' ? v.some((sub) => match(doc, sub)) : doc[k] === v);
   return {
     _data: data,
     collection(name) {
@@ -24,6 +24,7 @@ function fakeDb(seed = {}) {
           return { matchedCount: 1, upsertedCount: 1 };
         },
         async insertOne(doc) { rows.push({ ...doc }); return { insertedId: rows.length }; },
+        async findOne(q) { return rows.find((r) => match(r, q)) || null; },
         find() {
           let out = [...rows];
           return {
@@ -206,4 +207,19 @@ test('CORS: OPTIONS preflight 204 + headers on responses (admin panel)', async (
   assert.strictEqual(res.statusCode, 401);
   assert.strictEqual(res.headers['Access-Control-Allow-Origin'], '*');
   assert.ok(res.headers['Access-Control-Allow-Headers'].includes('x-admin-token'));
+});
+
+test('feedback stores chat/provider/model/email and enriches user from db', async () => {
+  const db = fakeDb({ users: [{ _id: 'u1', name: 'Zaid Imran', email: 'zaid@example.com', provider: 'github' }] });
+  await withServer(db, async (base) => {
+    const r = await post(base, '/api/feedback', { userId: 'u1', rating: 'good', comment: 'Working correctly', chatTitle: 'Fix login page', provider: 'Groq', model: 'llama-3.3-70b', appVersion: '0.1.1' });
+    assert.strictEqual(r.ok, true);
+    const f = db._data.feedback[0];
+    assert.strictEqual(f.name, 'Zaid Imran');
+    assert.strictEqual(f.email, 'zaid@example.com');
+    assert.strictEqual(f.userProvider, 'github');
+    assert.strictEqual(f.chatTitle, 'Fix login page');
+    assert.strictEqual(f.provider, 'Groq');
+    assert.strictEqual(f.model, 'llama-3.3-70b');
+  });
 });

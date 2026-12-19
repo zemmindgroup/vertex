@@ -1172,13 +1172,23 @@
       copyTextReal(raw !== undefined ? raw : (msgEl ? msgEl.innerText : ''), copyMsgBtn, 'Response copied');
       return;
     }
+    const feedbackMeta = (msgIdx) => {
+      const conv = currentConvId ? savedConv(currentConvId) : null;
+      const msg = conv && Array.isArray(conv.messages) ? conv.messages[msgIdx] : null;
+      let sel = null; try { sel = selectedProviderModel(); } catch (e) { /* no model selected */ }
+      return {
+        chatTitle: conv ? (conv.title || '') : 'Settings feedback',
+        provider: (msg && msg.provider) || (sel && (sel.provider.name || sel.provider.id)) || '',
+        model: (msg && msg.model) || (sel && (sel.model.name || sel.model.id)) || '',
+      };
+    };
     const cBtn = ev.target.closest('[data-msg-comment]');
     if (cBtn) {
       const comment = await window.__vertexFeedbackComment();
       if (comment && currentConvId && V.chats && V.chats.setMessageFeedback) {
         const bar = cBtn.closest('.msg-actions'); const wrap = cBtn.closest('.agent-reply-wrap'); const msgIdx = wrap && wrap.dataset.msgIndex !== undefined ? Number(wrap.dataset.msgIndex) : -1;
         const on = bar && bar.querySelector('[data-msg-fb].on');
-        V.chats.setMessageFeedback(currentConvId, msgIdx, on ? on.getAttribute('data-msg-fb') : null, comment).catch(() => {});
+        V.chats.setMessageFeedback(currentConvId, msgIdx, on ? on.getAttribute('data-msg-fb') : null, comment, feedbackMeta(msgIdx)).catch(() => {});
       }
       return;
     }
@@ -1193,7 +1203,7 @@
       if (nextVal) fbBtn.classList.add('on');
       const msgIdx = wrap && wrap.dataset.msgIndex !== undefined ? Number(wrap.dataset.msgIndex) : -1;
       if (currentConvId && msgIdx >= 0 && V.chats && V.chats.setMessageFeedback) {
-        V.chats.setMessageFeedback(currentConvId, msgIdx, nextVal).then((updated) => {
+        V.chats.setMessageFeedback(currentConvId, msgIdx, nextVal, '', feedbackMeta(msgIdx)).then((updated) => {
           const conv = savedConv(currentConvId);
           if (conv && updated) conv.messages = updated.messages;
         }).catch(() => {});
@@ -1374,10 +1384,10 @@
     }
     return conv;
   }
-  async function saveMessage(role, text, steps) {
+  async function saveMessage(role, text, steps, meta) {
     if (!currentConvId || !text) return;
     try {
-      const updated = await V.chats.appendMessage(currentConvId, { role, text, ts: Date.now(), steps });
+      const updated = await V.chats.appendMessage(currentConvId, { role, text, ts: Date.now(), steps, ...(meta || {}) });
       const conv = savedConv(currentConvId);
       if (conv && updated) { conv.messages = updated.messages; conv.updatedAt = updated.updatedAt; }
       const entry = D.conversations && D.conversations.find((c) => c.id === currentConvId);
@@ -2102,7 +2112,7 @@
         }));
       }
       chatHistory.push({ role: 'assistant', content: reply });
-      await saveMessage('assistant', reply);
+      await saveMessage('assistant', reply, undefined, { provider: sel.provider.name || sel.provider.id, model: sel.model.name || sel.model.id });
       const savedNow = currentConvId ? savedConv(currentConvId) : null;
       const savedIdx = savedNow && savedNow.messages ? savedNow.messages.length - 1 : -1;
       maybeAutoTitle(currentConvId, sel, displayText);
@@ -3207,7 +3217,7 @@
       const t=document.querySelector('#feedbackText'); const comment=t?t.value.trim():'';
       if(!comment) return;
       ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
-      try{ await V.chats.setMessageFeedback(currentConvId||'feedback', -1, null, comment); D.toast('Thanks — feedback sent'); }
+      try{ const conv=currentConvId?savedConv(currentConvId):null; let sel=null; try{sel=selectedProviderModel();}catch(e){} await V.chats.setMessageFeedback(currentConvId||'feedback', -1, null, comment, {chatTitle:conv?(conv.title||''):'Settings feedback',provider:sel?(sel.provider.name||sel.provider.id):'',model:sel?(sel.model.name||sel.model.id):''}); D.toast('Thanks — feedback sent'); }
       catch(e){ D.toast('Feedback could not be sent — check your connection'); }
       if(D.renderSettingsPage) D.renderSettingsPage(D.state.settingsPage||'general');
     }

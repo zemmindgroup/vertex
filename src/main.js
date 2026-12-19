@@ -508,10 +508,20 @@ function registerIpc() {
   ipcMain.handle('chats:setPinned', (_e, { id, pinned } = {}) => chatStore.setPinned(id, pinned));
   ipcMain.handle('chats:deleteConversation', (_e, { id } = {}) => chatStore.deleteConversation(id));
   ipcMain.handle('chats:appendMessage', (_e, { id, message } = {}) => chatStore.appendMessage(id, message));
-  ipcMain.handle('chats:setMessageFeedback', (_e, { id, index, feedback, comment } = {}) => {
+  ipcMain.handle('chats:setMessageFeedback', (_e, { id, index, feedback, comment, meta } = {}) => {
     const updated = chatStore.setMessageFeedback(id, index, feedback);
     const login = store.getLogin() || {};
-    if (feedback || comment) telemetry.feedback({ email: login.email || '', userId: login.id || login.email || '', rating: feedback === 'up' ? 'good' : feedback === 'down' ? 'bad' : '', comment: String(comment || '').slice(0, 1000) });
+    const msg = updated && Array.isArray(updated.messages) ? updated.messages[Number(index)] : null;
+    const m = meta && typeof meta === 'object' ? meta : {};
+    if (feedback || comment) telemetry.feedback({
+      name: login.name || '', email: login.email || '', userId: login.id || login.email || '',
+      userProvider: login.provider || '',
+      rating: feedback === 'up' ? 'good' : feedback === 'down' ? 'bad' : '',
+      comment: String(comment || '').slice(0, 1000),
+      chatTitle: String((updated && updated.title) || m.chatTitle || '').slice(0, 200),
+      provider: String((msg && msg.provider) || m.provider || '').slice(0, 120),
+      model: String((msg && msg.model) || m.model || '').slice(0, 200),
+    });
     return updated;
   });
   ipcMain.handle('project:setPath', (_e, { path: root } = {}) => {
