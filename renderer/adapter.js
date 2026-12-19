@@ -609,7 +609,7 @@
       if (D.hideLogin) D.hideLogin();
       D.toast('Signed in as ' + (profile.email || profile.name || 'user'));
     } catch (e) {
-      D.toast('Login failed. Please try again.');
+      D.toast(e && /blocked/i.test(String(e.message || e)) ? 'This account has been blocked by the administrator. You cannot sign in to Vertex.' : 'Login failed. Please try again.');
     } finally {
       loginPending = false;
       labels.forEach(({ x, l, old }) => {
@@ -619,6 +619,7 @@
       });
     }
   }, true);
+  if (V.auth && V.auth.onBlocked) V.auth.onBlocked((msg) => { D.toast(msg || 'This account has been blocked by the administrator.'); setTimeout(() => location.reload(), 1500); });
   let currentProfile = null;
   function renderProfile() {
     const prof = currentProfile;

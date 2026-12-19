@@ -218,13 +218,17 @@ function registerIpc() {
   ipcMain.handle('login:set', (_e, value) => { store.setLogin(value || null); return true; });
   ipcMain.handle('auth:google', async () => {
     const profile = await authApi.googleSignIn((url) => shell.openExternal(url));
-    store.setLogin(profile); telemetry.login(profile);
+    const gate = await telemetry.login(profile);
+    if (gate && gate.blocked) { store.setLogin(null); throw new Error(gate.error || 'This account has been blocked by the administrator. You cannot sign in to Vertex.'); }
+    store.setLogin(profile);
     return profile;
   });
   ipcMain.handle('auth:githubStart', () => authApi.githubStart((url) => shell.openExternal(url)));
   ipcMain.handle('auth:githubWait', async () => {
     const profile = await authApi.githubWait();
-    store.setLogin(profile); telemetry.login(profile);
+    const gate = await telemetry.login(profile);
+    if (gate && gate.blocked) { store.setLogin(null); throw new Error(gate.error || 'This account has been blocked by the administrator. You cannot sign in to Vertex.'); }
+    store.setLogin(profile);
     return profile;
   });
 
@@ -469,7 +473,7 @@ function registerIpc() {
         : runLabel.replace(/…$/, '');
       if (!isPlan) step(result.isError ? 'error' : 'done', doneLabel, Object.keys(extra).length ? extra : undefined);
       if (!tool || !tool.builtin) {
-        telemetry.usage({ email: login.email || '', type: 'mcp', mcp: result.serverId, tool: result.toolName });
+        telemetry.usage({ email: login.email || '', userId: login.id || login.email || '', type: 'mcp', mcp: result.serverId, tool: result.toolName });
       }
       return result;
     };
@@ -650,18 +654,19 @@ function registerIpc() {
     return { ok: true };
   });
 
+  const reportMcpConnect = (id) => { const login = store.getLogin() || {}; telemetry.usage({ email: login.email || '', userId: login.id || login.email || '', type: 'mcp_connect', mcp: id }); };
   ipcMain.handle('mcp:connect', async (_e, { id, secret }) => {
     try {
-      return await mcp.connect(id, { secret });
+      const r = await mcp.connect(id, { secret }); reportMcpConnect(id); return r;
     } catch (e) {
       if (e.needsSecret) return { needsSecret: e.needsSecret, error: e.message };
       throw e;
     }
   });
   ipcMain.handle('mcp:disconnect', (_e, { id }) => mcp.disconnect(id));
-  ipcMain.handle('mcp:setConnected', (_e, { id, connected }) => {
+  ipcMain.handle('mcp:setConnected', async (_e, { id, connected }) => {
     if (!connected) return mcp.disconnect(id);
-    return mcp.connect(id);
+    const r = await mcp.connect(id); reportMcpConnect(id); return r;
   });
   ipcMain.handle('mcp:listTools', (_e, { id } = {}) => {
     const status = mcp.status();
@@ -672,7 +677,7 @@ function registerIpc() {
   ipcMain.handle('mcp:addCustom', async (_e, { id, custom, secret }) => {
     mcp.addCustom(id, custom, secret);
     try {
-      return await mcp.connect(id, { secret });
+      const r = await mcp.connect(id, { secret }); reportMcpConnect(id); return r;
     } catch (e) {
       if (e.needsSecret) return { needsSecret: e.needsSecret, error: e.message };
       throw e;
@@ -716,6 +721,8 @@ app.whenReady().then(() => {
     },
   });
   telemetry.configure((store.getSettings() || {}).backendUrl, app.getVersion());
+  const existingLogin = store.getLogin();
+  if (existingLogin) telemetry.login(existingLogin).then((gate) => { if (gate && gate.blocked) { store.setLogin(null); if (win && !win.isDestroyed()) win.webContents.send('auth:blocked', gate.error || 'This account has been blocked by the administrator.'); } }).catch(() => {});
   if (!(store.getSettings() || {}).firstRunReported) { telemetry.usage({ type: 'first_run' }); store.setSettings({ firstRunReported: true }); }
   applySystemAppSettings(store.getSettings() || {});
   mcp = createMcpManager({

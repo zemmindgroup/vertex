@@ -24,8 +24,9 @@ async function request(pathname, options) {
       ...options,
       signal: AbortSignal.timeout(8000),
     });
-    if (!res.ok) return null;
-    return await res.json().catch(() => null);
+    const body = await res.json().catch(() => null);
+    if (!res.ok) return body ? { ...body, ok: false, status: res.status } : null;
+    return body;
   } catch { return null; /* offline-safe */ }
 }
 

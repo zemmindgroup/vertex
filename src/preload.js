@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('vertex', {
     google: () => ipcRenderer.invoke('auth:google'),
     githubStart: () => ipcRenderer.invoke('auth:githubStart'),
     githubWait: () => ipcRenderer.invoke('auth:githubWait'),
+    onBlocked: (fn) => ipcRenderer.on('auth:blocked', (_e, msg) => fn(msg)),
   },
   providers: {
     saveKey: (id, key, opts) => ipcRenderer.invoke('providers:saveKey', { id, key, ...(opts || {}) }),
