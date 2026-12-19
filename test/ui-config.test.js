@@ -52,8 +52,8 @@ test('update banner has a cross close button that hides it without stopping the 
   assert.match(adapter, /updateWasDownloading = true;\s*\n\s*if \(updateBannerDismissedFor === dismissKey\) \{ el\.style\.display = 'none'; return; \}/);
 });
 
-test('first release version is 0.1.0', () => {
-  assert.equal(pkg.version, '0.1.0');
+test('release version is 0.1.1', () => {
+  assert.equal(pkg.version, '0.1.1');
 });
 
 test('Settings microphone list shows only real available devices, never hardcoded names', () => {

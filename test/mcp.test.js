@@ -651,7 +651,7 @@ test('catalog: exactly 37 MCPs, dead sqlite/brave/gitlab/jira defs removed, vers
     assert.ok(!M.FREE_MCP_IDS.includes(dead), dead);
   }
   const pkg = require('../package.json');
-  assert.equal(pkg.version, '0.1.0');
+  assert.equal(pkg.version, '0.1.1');
   assert.equal(M.CLIENT_INFO.version, pkg.version);
   // Honest internal naming: built-ins are not official MCP servers.
   assert.equal(M.catalogEntry('fetch', ctx).officialMcpServer, false);

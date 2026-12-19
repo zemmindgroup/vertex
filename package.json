@@ -122,7 +122,7 @@
     "dist:installer": "electron-builder --win nsis --publish never",
     "dist:mac": "electron-builder --mac dmg --universal --publish never"
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "dependencies": {
     "electron-updater": "^6.3.9"
   }

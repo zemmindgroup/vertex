@@ -23,7 +23,7 @@ const { openExternalChecked } = require('./github-oauth');
 
 const PROTOCOL_VERSION = '2025-03-26';
 /* Client version comes from package.json (single source of truth,
-   currently 0.1.0) — never a separately hardcoded copy. */
+   currently 0.1.1) — never a separately hardcoded copy. */
 let APP_VERSION = '';
 try { APP_VERSION = String(require('../package.json').version || ''); } catch { APP_VERSION = ''; }
 const CLIENT_INFO = { name: 'Vertex', version: APP_VERSION };
