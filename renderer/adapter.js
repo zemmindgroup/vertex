@@ -1505,8 +1505,13 @@
 
   async function deleteSavedConversation(conv, archived, skipConfirm) {
     if (!conv) return;
-    if (!skipConfirm && !archived && D.state.confirmDelete) {
-      if (!window.confirm('Delete conversation "' + conv.title + '"?')) return;
+    if (!skipConfirm && !archived && D.state.confirmDelete !== false) {
+      document.querySelectorAll('.menu-pop,.menu').forEach((m) => m.remove());
+      const ok = await window.__vertexConfirm(
+        'Delete chat?',
+        '"' + conv.title + '" will be permanently deleted. This cannot be undone.',
+        'Delete chat', true);
+      if (!ok) return false;
     }
     savedChats.conversations = savedChats.conversations.filter((c) => c.id !== conv.id);
     if (D.conversations) {
@@ -1521,6 +1526,7 @@
       D.goHome();
     } else D.renderSidebar();
     D.toast(archived ? 'Conversation archived' : 'Conversation deleted');
+    return true;
   }
   async function togglePinConversation(conv) {
     if (!conv) return;
@@ -1549,7 +1555,13 @@
     }
   }, true);
   async function deleteSavedProject(name) {
-    if (!name) return;
+    if (!name) return false;
+    document.querySelectorAll('.menu-pop,.menu').forEach((m) => m.remove());
+    const ok = await window.__vertexConfirm(
+      'Delete project?',
+      '"' + name + '" and its chats will be removed from Vertex. Files on disk are not deleted. This cannot be undone.',
+      'Delete project', true);
+    if (!ok) return false;
     savedChats.projects = savedChats.projects.filter((p) => p.name !== name);
     savedChats.conversations = savedChats.conversations.filter((c) => c.projectName !== name);
     const pi = D.projects.findIndex((p) => p.name === name);
@@ -1569,6 +1581,7 @@
     }
     D.renderSidebar(); D.renderCompTop();
     D.toast('Project ' + name + ' deleted');
+    return true;
   }
 
   // Intercept delete/archive/pin menu items + rename save + project delete.
@@ -1622,8 +1635,7 @@
     const delProj = ev.target.closest('[data-delete-project]');
     if (delProj) {
       ev.preventDefault(); ev.stopPropagation();
-      deleteSavedProject(delProj.dataset.deleteProject);
-      D.goHome();
+      deleteSavedProject(delProj.dataset.deleteProject).then((deleted) => { if (deleted) D.goHome(); });
       return;
     }
     if (ev.target.closest('#renameSave') && menuConv) {
@@ -2566,8 +2578,9 @@
     for (const e of D.extensions) {
       if (!e.mcp) continue;
       const rec = status[e.id];
+      e.connecting = !!(rec && rec.connecting && !rec.connected);
       if (rec && rec.connected) {
-        e.installed = true; e.connected = true; e.setupRequired = false;
+        e.installed = true; e.connected = true; e.connecting = false; e.setupRequired = false;
         e.enabled = rec.enabled !== false;
         if (rec.tools && rec.tools.length) {
           e.tools = rec.tools.map((name) => ({ name, on: true }));
@@ -2587,7 +2600,7 @@
         D.extensions.push({
           id, name: rec.custom.name || id, desc: 'Custom MCP server', icon: 'ms:extension',
           color: '', section: 'Custom', mcp: true, custom: true,
-          installed: true, connected: !!rec.connected, enabled: rec.enabled !== false,
+          installed: true, connected: !!rec.connected, connecting: !!(rec.connecting && !rec.connected), enabled: rec.enabled !== false,
           setupRequired: false,
           tools: (rec.tools || []).map((name) => ({ name, on: true })),
         });
@@ -2701,10 +2714,10 @@
       D.toast('No internet connection — check your internet and try again.');
       return false;
     }
+    if (ext.connecting) return false;
+    ext.connecting = true;
     D.toast('Connecting to ' + ext.name + '…');
-    document.querySelectorAll('[data-cust-add="' + ext.id + '"],[data-mcp-connect="' + ext.id + '"]').forEach((b) => {
-      setBtnLoading(b);
-    });
+    refreshMcpViews();
     try {
       let res = await V.mcp.connect(ext.id);
       if (res && res.needsSecret) {
@@ -2714,26 +2727,29 @@
         res = await V.mcp.connect(ext.id, secret);
       }
       closeDeviceModal();
-      ext.installed = true; ext.connected = true; ext.enabled = true; ext.setupRequired = false;
+      ext.installed = true; ext.connected = true; ext.connecting = false; ext.enabled = true; ext.setupRequired = false;
       if (res.tools && res.tools.length) ext.tools = res.tools.map((name) => ({ name, on: true }));
       D.toast(ext.name + ' connected — ' + res.toolCount + ' tools available');
       refreshMcpViews();
       return true;
     } catch (e) {
       closeDeviceModal();
-      ext.connected = false;
+      ext.connected = false; ext.connecting = false;
       D.toast(errText(e));
       refreshMcpViews();
       return false;
     } finally {
-      // Loader must never stick: refresh from real status once connect settles.
+      // Loader must never stick: clear connecting, repaint (Connected/Add),
+      // then reconcile with real backend status.
+      ext.connecting = false;
+      refreshMcpViews();
       pollMcpStatus();
     }
   }
 
   async function disconnectMcpReal(ext, remove) {
     try { await V.mcp.disconnect(ext.id); } catch { /* already down */ }
-    ext.connected = false; ext.expanded = false;
+    ext.connected = false; ext.connecting = false; ext.expanded = false;
     if (remove) ext.installed = false;
     D.toast(ext.name + (remove ? ' removed' : ' disconnected'));
     refreshMcpViews();
@@ -2783,7 +2799,7 @@
     if (!ext || !ext.mcp) return; // non-MCP plugins keep design behavior
     ev.preventDefault(); ev.stopPropagation();
     if (add || connect) {
-      if (!ext.connected) await connectMcpReal(ext);
+      if (!ext.connected && !ext.connecting) await connectMcpReal(ext);
     } else if (disconnect) await disconnectMcpReal(ext, false);
     else if (remove) await disconnectMcpReal(ext, true);
     else if (enable) {

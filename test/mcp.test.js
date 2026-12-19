@@ -292,3 +292,26 @@ test('github oauth redirect_uri host is localhost to match registered callback',
   await fetch(cb);
   assert.equal(await promise, 'tok');
 });
+
+test('MCP connect loader: connecting state, detail has no Add, Connected after', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+  const adapter = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'adapter.js'), 'utf8');
+  // Refresh hook adapter calls must exist (missing hook left loader stuck).
+  assert.ok(html.includes('window.__vertexRefreshCust=function()'));
+  // Marketplace/detail/settings render spinner instead of Add/Connect.
+  assert.ok(html.includes('e.connecting'));
+  assert.ok(html.includes('aria-label="Connecting '));
+  assert.ok(adapter.includes('ext.connecting = true;'));
+  assert.ok(adapter.includes('ext.connecting = false;'));
+  assert.ok(adapter.includes('refreshMcpViews();'));
+  // Connected label replaces loader after success.
+  assert.ok(html.includes('e.connected?"Connected"'));
+});
+
+test('chat/project delete asks with confirmation popup', () => {
+  const adapter = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'adapter.js'), 'utf8');
+  assert.ok(adapter.includes("'Delete chat?'"));
+  assert.ok(adapter.includes("'Delete project?'"));
+  assert.ok(adapter.includes('window.__vertexConfirm('));
+  assert.ok(!adapter.includes("window.confirm('Delete conversation"));
+});

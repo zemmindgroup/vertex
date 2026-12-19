@@ -1243,6 +1243,11 @@ function createMcpManager(opts) {
     for (const [id, entry] of clients) {
       if (!out[id]) out[id] = { connected: true, live: true, connecting: false, enabled: true, tools: entry.tools.map((t) => t.name), toolCount: entry.tools.length };
     }
+    // First-time connect has no saved record yet; still report connecting
+    // so the UI loader/detail state stays correct until it settles.
+    for (const id of connecting.keys()) {
+      if (!out[id]) out[id] = { connected: false, live: false, connecting: true, enabled: true, tools: [], toolCount: 0 };
+    }
     return out;
   }
 

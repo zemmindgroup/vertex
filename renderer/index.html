@@ -2175,7 +2175,7 @@ var BRAND_ICONS={"vercel": "M24 22.525H0l12-21.05 12 21.05z"};
 function extDef(id,name,desc,icon,color,section,mcp,tools,opts){
   var e={id:id,name:name,desc:desc,icon:icon,color:color,section:section,mcp:!!mcp,
     tools:(tools||[]).map(function(t){return {name:t,on:true}}),
-    installed:false,connected:false,enabled:true,setupRequired:false,expanded:false,custom:false,type:"local",command:"",env:"",market:true,short:"",developer:"",version:"1.0.0",website:"",repo:"",server:"",serverUrl:"",examples:[]};
+    installed:false,connected:false,connecting:false,enabled:true,setupRequired:false,expanded:false,custom:false,type:"local",command:"",env:"",market:true,short:"",developer:"",version:"1.0.0",website:"",repo:"",server:"",serverUrl:"",examples:[]};
   if(opts)for(var k in opts)e[k]=opts[k];
   return e;
 }
@@ -2535,7 +2535,7 @@ function serviceBtnStyle(e){
   return ' style="background:'+e.color+';border-color:'+e.color+';color:'+(lum>0.62?"#141414":"#fff")+'"';
 }
 function openConnectFlow(e,onDone){
-  if(!e)return;
+  if(!e||e.connecting)return;
   pauseFeatured();
   var root=$("#overlayRoot"),host=connectHost(e),busy=false,account="";
   var perms=e.tools.slice(0,4).map(function(t){
@@ -2644,7 +2644,9 @@ function custItemHTML(e,i){
    +'<div class="cust-item-body"><div class="cust-item-name">'+esc(e.name)
    +(e.setupRequired?'<span class="cust-badge setup">Setup required</span>':"")+'</div>'
    +'<div class="cust-item-desc">'+esc(e.short||e.desc)+'</div></div>'
-   +'<button class="cust-add'+(e.installed?" installed":"")+'" data-cust-add="'+e.id+'" aria-label="'+(e.installed?esc(e.name)+" installed":"Add "+esc(e.name))+'" data-tip="'+(e.installed?"Installed":"Add")+'"><span class="ms">'+(e.installed?"check":"add")+'</span></button></div>';
+   +(e.connecting
+     ?'<button class="cust-add" disabled aria-label="Connecting '+esc(e.name)+'" data-tip="Connecting"><span class="ms cust-spin">progress_activity</span></button>'
+     :'<button class="cust-add'+(e.installed?" installed":"")+'" data-cust-add="'+e.id+'" aria-label="'+(e.installed?(e.connected?esc(e.name)+" connected":esc(e.name)+" installed"):"Add "+esc(e.name))+'" data-tip="'+(e.connected?"Connected":e.installed?"Installed":"Add")+'"><span class="ms">'+(e.installed?"check":"add")+'</span></button>')+'</div>';
 }
 function custMatches(e,q){return !q||(e.name+" "+e.desc+" "+(e.short||"")+" "+e.section+" "+(e.developer||"")).toLowerCase().indexOf(q)>-1}
 var featuredIdx=0,featuredTimer=null,featuredPaused=false,featuredSwapToken=0;
@@ -2664,8 +2666,10 @@ function featuredHTML(){
    +'<div class="cust-featured-actions" id="featuredActions">'+featuredActionsHTML(e)+'</div></div></div>';
 }
 function featuredActionsHTML(e){
-  return (e.installed
-      ?'<span class="mcp-status"><span class="ms" style="font-size:1.0714rem">check</span>Installed</span>'
+  return (e.connecting
+      ?'<span class="mcp-status"><span class="ms cust-spin">progress_activity</span></span>'
+      :e.installed
+      ?'<span class="mcp-status"><span class="ms" style="font-size:1.0714rem">check</span>'+(e.connected?"Connected":"Installed")+'</span>'
       :'<button class="btn btn-accent" data-cust-add="'+e.id+'"><span class="ms">add</span>Add</button>')
    +'<button class="btn" data-cust-details="'+e.id+'">Details</button>';
 }
@@ -2789,6 +2793,7 @@ function custInstalledHTML(){
       return '<div class="cust-item" data-cust-open="'+e.id+'" role="button" tabindex="0" aria-label="'+esc(e.name)+' details" style="animation-delay:'+Math.min(i,14)*35+'ms">'+brandIconHTML(e)
        +'<div class="cust-item-body"><div class="cust-item-name">'+esc(e.name)
        +(e.setupRequired?'<span class="cust-badge setup">Setup required</span>':"")
+       +(e.connecting?'<span class="cust-badge"><span class="ms cust-spin" style="font-size:.95rem">progress_activity</span></span>':"")
        +(e.mcp&&e.connected&&!e.enabled?'<span class="cust-badge">Disabled</span>':"")+'</div>'
        +'<div class="cust-item-desc">'+esc(e.short||e.desc)+'</div></div>'
        +'<button class="cust-add" data-cust-menu="'+e.id+'" data-menu-trigger aria-label="'+esc(e.name)+' options" data-tip="Options"><span class="ms">more_vert</span></button></div>';
@@ -2820,7 +2825,7 @@ function custDetailHTML(e){
     +'<div class="cust-server-row"><span class="cust-server-name">'+esc(serverName)+'</span>'
     +(serverUrl?'<span class="cust-server-url">'+esc(serverUrl)+'</span>':"")
     +'<span class="sp"></span><span class="mcp-status"><span class="mcp-dot'+(e.connected&&e.enabled?" on":"")+'"></span>'
-    +(e.connected?(e.enabled?"Connected":"Connected · disabled"):e.installed?"Installed":"Not connected")+'</span></div>';
+    +(e.connecting?'<span class="ms cust-spin">progress_activity</span>':e.connected?(e.enabled?"Connected":"Connected · disabled"):e.installed?"Installed":"Not connected")+'</span></div>';
   var overview=mcpSection;
   var mcpTab=mcpSection
     +'<div class="cust-sec"><h3>Tools</h3><p>'+e.tools.filter(function(t){return t.on}).length+' of '+e.tools.length+' tools enabled for the agent. Vertex asks before using an MCP tool.</p></div>'
@@ -2833,7 +2838,9 @@ function custDetailHTML(e){
    +'<div class="cust-detail-head">'+brandIconHTML(e,true)
    +'<h1>'+esc(e.name)+(e.setupRequired?' <span class="cust-badge setup">Setup required</span>':"")+'</h1>'
    +'<span class="sp"></span>'
-   +(e.installed
+   +(e.connecting
+      ?'<span class="mcp-status" aria-label="Connecting '+esc(e.name)+'"><span class="ms cust-spin">progress_activity</span></span>'
+      :e.installed
       ?'<span class="mcp-status"><span class="ms" style="font-size:1.0714rem">check</span>'+(e.mcp&&e.connected?"Connected":"Installed")+'</span>'
        +(e.setupRequired?'<button class="btn btn-accent" data-cust-setup="'+e.id+'">Complete setup</button>'
          :e.mcp&&!e.connected?'<button class="btn btn-accent" data-cust-add="'+e.id+'">Connect</button>':"")
@@ -2886,6 +2893,7 @@ function renderCust(){
   }
   renderCustBody(true);
 }
+window.__vertexRefreshCust=function(){if($("#custBody"))renderCustBody(false)};
 function renderCustBody(animate){
   var body=$("#custBody");if(!body)return;
   stopFeaturedRotation();
@@ -2901,7 +2909,7 @@ function wireCustAdd(scope){
     if(b.dataset.wired)return;b.dataset.wired="1";
     b.addEventListener("click",function(ev){
       ev.stopPropagation();
-      var e=extById(b.dataset.custAdd);if(!e)return;
+      var e=extById(b.dataset.custAdd);if(!e||e.connecting)return;
       if(e.installed&&e.connected){openCustDetail(e.id);return}
       openConnectFlow(e,function(){
         if(custState.detail===e.id)renderCust();else renderCustBody(false);
@@ -2983,13 +2991,14 @@ function wireCustBody(body){
       ev.stopPropagation();
       var e=extById(b.dataset.custMenu);if(!e)return;
       var items=menuItem("info","Details");
-      if(e.setupRequired)items+=menuItem("settings","Complete setup");
+      if(e.connecting){/* connecting: Details only, no Add/Connect/Remove */}
+      else if(e.setupRequired)items+=menuItem("settings","Complete setup");
       else if(e.mcp&&!e.connected)items+=menuItem("link","Connect");
-      if(e.mcp&&e.connected){
+      if(!e.connecting&&e.mcp&&e.connected){
         items+=menuItem(e.enabled?"toggle_off":"toggle_on",e.enabled?"Disable":"Enable");
         items+=menuItem("link_off","Disconnect");
       }
-      items+=menuItem("delete","Remove");
+      if(!e.connecting)items+=menuItem("delete","Remove");
       var m=showMenu(items,b.getBoundingClientRect(),{width:220,alignRight:true,trigger:b});
       bindMenu(m,function(label){
         if(label==="Details")openCustDetail(e.id);
@@ -3027,13 +3036,17 @@ function createPluginModal(){
 /* MCP Servers settings page */
 function mcpRowHTML(e){
   var onTools=e.tools.filter(function(t){return t.on}).length;
-  var status=e.connected
+  var status=e.connecting
+    ?'<span class="mcp-status"><span class="ms cust-spin">progress_activity</span></span>'
+    :e.connected
     ?'<span class="mcp-status"><span class="mcp-dot on"></span>'+(e.enabled?"Connected":"Connected · disabled")+' · '+onTools+' of '+e.tools.length+' tools</span>'
     :e.setupRequired
     ?'<span class="mcp-status"><span class="mcp-dot"></span>Installed · setup required</span>'
     :'<span class="mcp-status"><span class="mcp-dot"></span>Not connected</span>';
   var actions="";
-  if(e.connected){
+  if(e.connecting){
+    actions='<button class="btn" disabled aria-label="Connecting '+esc(e.name)+'"><span class="ms cust-spin">progress_activity</span></button>';
+  }else if(e.connected){
     actions='<button class="switch'+(e.enabled?" on":"")+'" data-mcp-enable="'+e.id+'" role="switch" aria-checked="'+e.enabled+'" aria-label="Enable '+esc(e.name)+'" data-tip="'+(e.enabled?"Disable server":"Enable server")+'"></button>'
      +'<button class="btn" data-mcp-tools="'+e.id+'" aria-expanded="'+e.expanded+'">Tools<span class="ms">'+(e.expanded?"expand_less":"expand_more")+'</span></button>'
      +'<button class="btn" data-mcp-disconnect="'+e.id+'">Disconnect</button>'
