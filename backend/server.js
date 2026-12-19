@@ -261,7 +261,10 @@ async function handleRequest(req, res, getDb) {
             if(!name||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)||!ROLES.includes(role))return send(res,400,{error:'name, valid email and role Admin/Editor/Viewer required'});
             const existing=await col.find({}).limit(200).toArray().catch(()=>[]);
             if(existing.some(u=>String(u.email||'').toLowerCase()===email))return send(res,409,{error:'panel user with this email already exists'});
-            const accessToken='vx_'+crypto.randomBytes(24).toString('base64url');
+            const wanted=String(data.accessToken||'').trim();
+            if(wanted&&wanted.length<8)return send(res,400,{error:'access token must be at least 8 characters, or leave empty to auto-generate'});
+            const accessToken=wanted||('vx_'+crypto.randomBytes(24).toString('base64url'));
+            if(existing.some(u=>u.tokenHash===tokenHash(accessToken)))return send(res,409,{error:'this access token is already used by another panel user'});
             const doc={_id:crypto.randomUUID(),name,email,role,active:true,tokenHash:tokenHash(accessToken),createdAt:new Date(),createdBy:ctx.email||ctx.name};
             await col.insertOne(doc); return send(res,200,{ok:true,user:publicAdmin(doc),accessToken});
           }
