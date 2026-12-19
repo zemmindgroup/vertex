@@ -20,6 +20,34 @@ test('catalog: local servers map to real commands', () => {
   assert.equal(mongo.secret.env, 'MDB_MCP_CONNECTION_STRING');
 });
 
+test('puppeteer: uses installed Chrome, skips 280MB download (no login, no stuck loader)', () => {
+  // System Chrome present (the normal Windows case): skip download.
+  const chrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+  const e = M.catalogEntry('puppeteer', { ...ctx, platform: 'win32',
+    env: { ProgramFiles: 'C:\\Program Files' }, existsSync: (c) => c === chrome });
+  assert.equal(e.kind, 'stdio');
+  assert.equal(e.env.PUPPETEER_SKIP_DOWNLOAD, 'true');
+  assert.equal(e.env.PUPPETEER_EXECUTABLE_PATH, chrome);
+  const launch = JSON.parse(e.env.PUPPETEER_LAUNCH_OPTIONS);
+  assert.equal(launch.executablePath, chrome);
+  assert.equal(launch.headless, false);
+  // Edge fallback when Chrome is absent.
+  const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+  assert.equal(M.findSystemBrowser({ platform: 'win32',
+    env: { 'ProgramFiles(x86)': 'C:\\Program Files (x86)' },
+    existsSync: (c) => c === edge }), edge);
+  // No system browser: long first-download timeout + honest hint,
+  // instead of dying at 180s mid-download with a stuck loader.
+  const bare = M.catalogEntry('puppeteer', { ...ctx, platform: 'win32', env: {}, existsSync: () => false });
+  assert.ok(!bare.env || !bare.env.PUPPETEER_SKIP_DOWNLOAD);
+  assert.ok(bare.initTimeoutMs >= 600000);
+  assert.match(bare.connectHint, /no login page/);
+  assert.match(bare.connectHint, /install Google Chrome/);
+  // UI copy says no login needed.
+  const html = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+  assert.match(html, /extDef\("puppeteer"[^\n]*no login needed/);
+});
+
 test('catalog: remote & free OAuth servers map to real endpoints, unknown stays null', () => {
   assert.equal(M.catalogEntry('github', ctx).kind, 'github-oauth');
   assert.equal(M.catalogEntry('notion', ctx).kind, 'http');

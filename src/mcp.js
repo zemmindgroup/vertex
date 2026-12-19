@@ -130,6 +130,72 @@ const GOOGLE_SERVERS = {
   },
 };
 
+
+/* Puppeteer's npm package downloads its own ~280MB Chrome on first
+   npx install. On a slow connection that blew the 180s initialize
+   timeout, the loader spun forever and no browser/login ever opened
+   (Puppeteer is local — there is no login at all). If Chrome/Edge is
+   already installed, skip that download entirely and point Puppeteer
+   at the system browser, so Connect finishes in seconds. */
+function findSystemBrowser(ctx = {}) {
+  const platform = ctx.platform || process.platform;
+  const env = ctx.env || process.env;
+  const exists = ctx.existsSync || fs.existsSync;
+  const candidates = [];
+  if (ctx.browserPath) candidates.push(ctx.browserPath);
+  if (env.VERTEX_CHROME_PATH) candidates.push(env.VERTEX_CHROME_PATH);
+  if (env.PUPPETEER_EXECUTABLE_PATH) candidates.push(env.PUPPETEER_EXECUTABLE_PATH);
+  if (platform === 'win32') {
+    const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean);
+    for (const root of roots) {
+      candidates.push(path.win32.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+    }
+    for (const root of roots) {
+      candidates.push(path.win32.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+    }
+  } else if (platform === 'darwin') {
+    candidates.push(
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    );
+  } else {
+    candidates.push(
+      '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge',
+    );
+  }
+  return candidates.find((c) => { try { return exists(c); } catch { return false; } }) || '';
+}
+
+function puppeteerEntry(ctx) {
+  const browser = findSystemBrowser(ctx);
+  if (browser) {
+    return {
+      kind: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-puppeteer'],
+      env: {
+        // Skip Puppeteer's bundled-Chrome download at install time and
+        // launch the Chrome/Edge already on this computer instead.
+        PUPPETEER_SKIP_DOWNLOAD: 'true',
+        PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: 'true',
+        PUPPETEER_CHROME_SKIP_DOWNLOAD: 'true',
+        PUPPETEER_CHROME_HEADLESS_SHELL_SKIP_DOWNLOAD: 'true',
+        PUPPETEER_EXECUTABLE_PATH: browser,
+        PUPPETEER_LAUNCH_OPTIONS: JSON.stringify({ executablePath: browser, headless: false }),
+      },
+      initTimeoutMs: 180000,
+    };
+  }
+  // No system browser: first connect must download Puppeteer's Chrome
+  // (~280MB), so allow real time for it instead of timing out at 180s
+  // mid-download and leaving a broken npx cache behind.
+  return {
+    kind: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-puppeteer'],
+    initTimeoutMs: 600000,
+    connectHint: 'Puppeteer is local (no login page opens). First connect downloads its Chrome browser (~280MB) because Google Chrome was not found on this computer — install Google Chrome and reconnect for a fast connect, or keep this window open until the download finishes.',
+  };
+}
+
 function catalogEntry(id, ctx) {
   const project = ctx.projectPath || ctx.homeDir || '.';
   switch (id) {
@@ -149,7 +215,7 @@ function catalogEntry(id, ctx) {
     case 'chromedevtools':
       return { kind: 'stdio', command: 'npx', args: ['-y', 'chrome-devtools-mcp@latest'] };
     case 'puppeteer':
-      return { kind: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-puppeteer'] };
+      return puppeteerEntry(ctx);
     case 'firebase':
       // Official Firebase MCP server ships inside firebase-tools.
       // Tools that touch a project need `firebase login` on this computer;
@@ -314,7 +380,8 @@ class StdioClient {
         reject(new Error(
           `MCP ${method} timed out after ${Math.round(timeoutMs / 1000)}s — the server did not answer.` +
           (this.badStdout ? ` It printed non-MCP text to stdout: "${this.badStdout.slice(0, 160)}" — MCP servers must send JSON-RPC on stdout and logs to stderr.` : '') +
-          (this.stderrTail ? ' Server log: ' + this.stderrTail.trim().split('\n').slice(-2).join(' ') : '')));
+          (this.stderrTail ? ' Server log: ' + this.stderrTail.trim().split('\n').slice(-2).join(' ') : '') +
+          (this.def.connectHint ? ' ' + this.def.connectHint : '')));
       }, timeoutMs);
       this.pending.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v); },
@@ -350,8 +417,19 @@ class StdioClient {
   }
 
   close() {
-    try { if (this.proc) this.proc.kill(); } catch { /* noop */ }
+    const proc = this.proc;
     this.proc = null;
+    if (!proc) return;
+    try {
+      if (process.platform === 'win32' && proc.pid) {
+        // proc is cmd.exe; killing only it orphans npx/node (and a
+        // half-finished Puppeteer Chrome download keeps running and
+        // locks the npx cache, so the next connect also hangs).
+        spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
+      } else {
+        proc.kill();
+      }
+    } catch { /* noop */ }
   }
 }
 
@@ -1473,6 +1551,6 @@ function createMcpManager(opts) {
 }
 
 module.exports = {
-  createMcpManager, catalogEntry, parseSse, StdioClient, HttpClient, GitHubMcpClient, oauthDiscoveryUrls,
+  createMcpManager, catalogEntry, findSystemBrowser, parseSse, StdioClient, HttpClient, GitHubMcpClient, oauthDiscoveryUrls,
   PROTOCOL_VERSION, REMOTE, FREE_MCP_IDS, GITHUB_PERMISSIONS_URL, GOOGLE_SERVERS, splitCommand,
 };
