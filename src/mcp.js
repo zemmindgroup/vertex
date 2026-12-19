@@ -19,6 +19,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { installPlugin, removePluginFiles, explainMcpError, PluginError } = require('./mcp-plugin');
+const { openExternalChecked } = require('./github-oauth');
 
 const PROTOCOL_VERSION = '2025-03-26';
 /* Client version comes from package.json (single source of truth,
@@ -273,7 +274,16 @@ function catalogEntry(id, ctx) {
       // firebase_login tool opens the Google sign-in and returns the
       // login URL/session for the user; project tools then use that
       // account. No API key.
-      return { kind: 'stdio', command: 'npx', args: ['-y', 'firebase-tools@latest', 'mcp'], cwd: project, initTimeoutMs: 600000 };
+      return {
+        kind: 'stdio', command: 'npx', args: ['-y', 'firebase-tools@latest', 'mcp'], cwd: project,
+        initTimeoutMs: 600000, firebaseLogin: true,
+        // Without this, google-auth-library probes the GCP metadata
+        // server during tools/list and can stall past the timeout on a
+        // normal desktop (verified: tools/list never answered in 60s;
+        // with detection off it answers in seconds).
+        env: { METADATA_SERVER_DETECTION: 'none' },
+        connectHint: 'Firebase first connect downloads firebase-tools, then opens the Firebase sign-in page in your browser.',
+      };
     case 'shopify':
       // Official Shopify Dev MCP (local, no authentication): Shopify
       // docs, API schemas and GraphQL/Liquid/theme validation. It does
@@ -375,9 +385,11 @@ function parseSse(text) {
 
 /* --------------------------- stdio client -------------------------- */
 class StdioClient {
-  constructor(def, secretValue) {
+  constructor(def, secretValue, opts = {}) {
     this.def = def;
     this.secretValue = secretValue || '';
+    this.signal = opts.signal || null;
+    this.onPhase = opts.onPhase || null;
     this.nextId = 1;
     this.pending = new Map();
     this.buffer = '';
@@ -482,7 +494,15 @@ class StdioClient {
   }
 
   async initialize() {
+    if (this.signal && this.signal.aborted) throw cancelledMcpError();
+    if (this.onPhase) this.onPhase(this.def.command === 'npx'
+      ? 'Downloading / starting local MCP server (first time can take a few minutes)…'
+      : 'Starting local MCP server…');
     this.start();
+    if (this.signal) {
+      this._onAbort = () => { this.failAll(cancelledMcpError()); this.close(); };
+      this.signal.addEventListener('abort', this._onAbort, { once: true });
+    }
     // First npx run downloads the package, so allow generous time.
     const result = await this.request('initialize', {
       protocolVersion: PROTOCOL_VERSION,
@@ -494,12 +514,16 @@ class StdioClient {
   }
 
   async listTools() {
-    const result = await this.request('tools/list', {}, 60000);
+    // tools/list gets the same generous budget as initialize: some
+    // servers (Firebase) do real work before listing tools, and a
+    // hardcoded 60s here killed the connect with the loader spinning
+    // and no sign-in page ever opening.
+    const result = await this.request('tools/list', {}, this.def.initTimeoutMs || 180000);
     return (result && result.tools) || [];
   }
 
   async callTool(name, args) {
-    return this.request('tools/call', { name, arguments: args || {} }, 180000);
+    return this.request('tools/call', { name, arguments: args || {} }, this.def.callTimeoutMs || 180000);
   }
 
   close() {
@@ -552,6 +576,115 @@ function oauthDiscoveryUrls(authServer) {
   return urls;
 }
 
+function cancelledMcpError() {
+  const e = new Error('MCP connection cancelled. You can try again.');
+  e.code = 'MCP_CANCELLED';
+  return e;
+}
+
+/* Every OAuth network step is bounded: a hung discovery/registration/
+   token fetch used to leave the plus-button spinner running forever
+   with no website ever opening. */
+async function fetchBounded(fetchImpl, url, options = {}, opts = {}) {
+  const { timeoutMs = 15000, signal = null, label = 'MCP sign-in' } = opts;
+  if (signal && signal.aborted) throw cancelledMcpError();
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; try { controller.abort(); } catch { /* noop */ } }, timeoutMs);
+  const onAbort = () => { try { controller.abort(); } catch { /* noop */ } };
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await (fetchImpl || fetch)(url, { ...options, signal: controller.signal });
+  } catch (e) {
+    if (signal && signal.aborted) throw cancelledMcpError();
+    if (timedOut) {
+      const err = new Error(`${label} timed out contacting the service. Check your internet connection and try again.`);
+      err.code = 'MCP_TIMEOUT';
+      throw err;
+    }
+    const msg = String((e && e.message) || e);
+    if (/fetch failed|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ETIMEDOUT|ECONNRESET/i.test(msg)) {
+      throw new Error('No internet connection. Check your internet and try again.');
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+
+/* Wait for an OAuth redirect on a loopback listener. Bounded (5 min),
+   cancellable via AbortSignal, and the browser-open is awaited/checked
+   so a failed default browser fails fast instead of spinning. The
+   onPhase callback lets the UI say what is happening ("Opening sign-in
+   page…", "Waiting for you to sign in in your browser…"). */
+function waitForOAuthCode({ state, buildAuthUrl, openExternal, signal, onPhase, label, waitTimeoutMs = 5 * 60 * 1000, timeoutHint = '' }) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    const server = http.createServer((req, res) => {
+      const page = (title, msg) => {
+        if (res.writableEnded || res.destroyed) return;
+        try {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(`<!doctype html><html><body style="font-family:sans-serif;background:#09090B;color:#F4F4F5;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>${title}</h2><p>${msg}</p></div></body></html>`);
+        } catch { /* browser gone */ }
+      };
+      let u;
+      try { u = new URL(req.url, 'http://localhost'); } catch { page('Vertex', 'Waiting for sign-in…'); return; }
+      const error = u.searchParams.get('error');
+      const got = u.searchParams.get('code');
+      if (!error && !got) { page('Vertex', 'Waiting for sign-in…'); return; }
+      if (error) {
+        page('Connection cancelled', 'You can close this tab and return to Vertex.');
+        finish(reject, error === 'access_denied'
+          ? new Error(`${label} was not approved (access_denied). If Google showed "Access blocked", this account is not an approved tester yet — see the Google verification guide.`)
+          : new Error(`${label} failed (${error}). Please try again.`));
+        return;
+      }
+      if (u.searchParams.get('state') !== state) {
+        page('Connection failed', 'Security check failed. Try again from Vertex.');
+        finish(reject, new Error(`${label} security check failed. Please try again.`));
+        return;
+      }
+      page('Connected to Vertex', 'You can close this tab and return to the app.');
+      const port = server.address() && server.address().port;
+      finish(resolve, { code: got, redirectUri: `http://localhost:${port}/callback` });
+    });
+    function finish(fn, val) {
+      if (settled) return;
+      settled = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (signal) signal.removeEventListener('abort', onAbort);
+      try { server.close(); } catch { /* noop */ }
+      fn(val);
+    }
+    function onAbort() { finish(reject, cancelledMcpError()); }
+    server.on('error', (e) => finish(reject, e));
+    if (signal) {
+      if (signal.aborted) { onAbort(); return; }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    timer = setTimeout(() => {
+      finish(reject, new Error(`${label} timed out waiting in your browser. Please try connecting again.${timeoutHint}`));
+    }, waitTimeoutMs);
+    if (timer.unref) timer.unref();
+    listenLoopback(server, async (port) => {
+      if (settled) return;
+      try {
+        const authUrl = await buildAuthUrl(`http://localhost:${port}/callback`);
+        if (settled) return;
+        if (onPhase) onPhase('Opening sign-in page in your browser…');
+        await openExternalChecked(openExternal, authUrl, { signal, label });
+        if (!settled && onPhase) onPhase('Waiting for you to sign in in your browser…');
+      } catch (e) {
+        finish(reject, e && e.code === 'AUTH_CANCELLED' ? cancelledMcpError() : e);
+      }
+    });
+  });
+}
+
 class HttpClient {
   constructor(def, opts) {
     this.url = def.url;
@@ -564,6 +697,9 @@ class HttpClient {
     this.nextId = 1;
     this.oauthPreset = def.oauthPreset || null;
     this.preserveOnFail = !!opts.preserveOnFail;
+    this.signal = opts.signal || null;
+    this.onPhase = opts.onPhase || null;
+    this.oauthTimeoutMs = opts.oauthTimeoutMs || 15000;
     const saved = this.store ? this.store.getMcpSecret(this.id) : null;
     this.oauth = (saved && saved.oauth) || null; // {accessToken, refreshToken, clientId, tokenEndpoint, expiresAt}
     // Token-authenticated remote servers (Slack, Dropbox fallback):
@@ -587,7 +723,7 @@ class HttpClient {
       return false;
     }
     try {
-      const res = await this.fetchImpl(this.oauth.tokenEndpoint, {
+      const res = await fetchBounded(this.fetchImpl, this.oauth.tokenEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -598,7 +734,7 @@ class HttpClient {
             ? { client_secret: this.oauthPreset.clientSecret } : {}),
           ...(this.oauthPreset ? {} : { resource: this.url }),
         }).toString(),
-      });
+      }, { timeoutMs: 10000, signal: this.signal, label: 'MCP sign-in refresh' });
       const tokens = await res.json().catch(() => ({}));
       if (!res.ok || !tokens.access_token) return false;
       this.oauth = {
@@ -647,15 +783,17 @@ class HttpClient {
   async rpc(method, params, timeoutMs) {
     const id = this.nextId++;
     let res = await this.rawRequest({ jsonrpc: '2.0', id, method, params: params || {} }, timeoutMs);
-    if (res.status === 401 && this.tokenAuth) {
+    if ((res.status === 401 || res.status === 403) && this.tokenAuth) {
       throw new Error('This MCP server rejected the ' + this.secretLabel + ' you entered. Check the token and its scopes/permissions, then reconnect.');
     }
-    if (res.status === 401) {
-      const refreshed = await this.tryRefreshToken();
+    if (res.status === 401 || res.status === 403) {
+      // Some servers answer 403 (not 401) when unauthenticated; both
+      // mean "sign in first" when they carry OAuth metadata.
+      const refreshed = res.status === 401 ? await this.tryRefreshToken() : false;
       if (refreshed) {
         res = await this.rawRequest({ jsonrpc: '2.0', id, method, params: params || {} }, timeoutMs);
       }
-      if (res.status === 401) {
+      if (res.status === 401 || res.status === 403) {
         await this.authorize(res);
         res = await this.rawRequest({ jsonrpc: '2.0', id, method, params: params || {} }, timeoutMs);
       }
@@ -688,79 +826,48 @@ class HttpClient {
   /* OAuth 2.1: discovery -> dynamic registration -> PKCE loopback. */
   async authorize(firstRes) {
     if (this.oauthPreset) return this.authorizePreset();
+    if (this.onPhase) this.onPhase('Contacting the service to start sign-in…');
     const wwwAuth = (firstRes && firstRes.headers.get && firstRes.headers.get('www-authenticate')) || '';
     const metaMatch = /resource_metadata="?([^",]+)"?/.exec(wwwAuth);
     let authServer = null;
     let scopes = '';
     if (metaMatch) {
-      const prm = await (await this.fetchImpl(metaMatch[1])).json().catch(() => ({}));
+      const prmRes = await fetchBounded(this.fetchImpl, metaMatch[1], {}, { signal: this.signal, label: 'MCP sign-in', timeoutMs: this.oauthTimeoutMs });
+      const prm = await prmRes.json().catch(() => ({}));
       authServer = (prm.authorization_servers || [])[0];
       scopes = (prm.scopes_supported || []).join(' ');
     }
-    if (!authServer) {
-      const origin = new URL(this.url).origin;
-      authServer = origin;
-    }
+    if (!authServer) authServer = new URL(this.url).origin;
     let meta = null;
     for (const discoveryUrl of oauthDiscoveryUrls(authServer)) {
       try {
-        const r = await this.fetchImpl(discoveryUrl);
+        const r = await fetchBounded(this.fetchImpl, discoveryUrl, {}, { signal: this.signal, label: 'MCP sign-in', timeoutMs: this.oauthTimeoutMs });
         if (r.ok) {
           const candidate = await r.json().catch(() => null);
-          if (candidate && candidate.authorization_endpoint && candidate.token_endpoint) {
-            meta = candidate;
-            break;
-          }
+          if (candidate && candidate.authorization_endpoint && candidate.token_endpoint) { meta = candidate; break; }
         }
-      } catch { /* try next */ }
+      } catch (e) {
+        if (e && (e.code === 'MCP_CANCELLED' || e.code === 'MCP_TIMEOUT')) throw e;
+        /* try next discovery URL */
+      }
     }
-    if (!meta || !meta.authorization_endpoint || !meta.token_endpoint) {
+    if (!meta) {
       throw new Error('This MCP server needs OAuth but does not publish authorization metadata Vertex can use. It likely needs a pre-registered client or API key.');
     }
-
-    // Loopback listener first so the redirect URI is known for registration.
     const state = b64url(crypto.randomBytes(16));
     const verifier = b64url(crypto.randomBytes(32));
     const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
-    const { code, redirectUri } = await new Promise((resolve, reject) => {
-      const server = http.createServer((req, res) => {
-        const u = new URL(req.url, 'http://localhost');
-        const page = (title, msg) => {
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-          res.end(`<!doctype html><html><body style="font-family:sans-serif;background:#09090B;color:#F4F4F5;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>${title}</h2><p>${msg}</p></div></body></html>`);
-        };
-        if (u.searchParams.get('error')) {
-          page('Connection cancelled', 'You can close this tab and return to Vertex.');
-          server.close();
-          reject(new Error('MCP authorization was cancelled.'));
-          return;
-        }
-        const got = u.searchParams.get('code');
-        if (!got) { page('Vertex', 'Waiting for authorization…'); return; }
-        if (u.searchParams.get('state') !== state) {
-          page('Connection failed', 'Security check failed. Try again from Vertex.');
-          server.close();
-          reject(new Error('MCP authorization security check failed.'));
-          return;
-        }
-        page('Connected to Vertex', 'You can close this tab and return to the app.');
-        const port = server.address().port;
-        server.close();
-        resolve({ code: got, redirectUri: `http://localhost:${port}/callback` });
-      });
-      server.on('error', reject);
-      listenLoopback(server, async () => {
-        try {
-          const port = server.address().port;
-          const redirect = `http://localhost:${port}/callback`;
-          let clientId = this.oauth && this.oauth.clientId;
-          if (!clientId) {
-            if (!meta.registration_endpoint) {
-              server.close();
-              reject(new Error('This MCP server does not support automatic client registration. It needs a pre-registered OAuth client — Vertex cannot connect it yet.'));
-              return;
-            }
-            const reg = await this.fetchImpl(meta.registration_endpoint, {
+    const { code, redirectUri } = await waitForOAuthCode({
+      state, openExternal: this.openExternal, signal: this.signal, onPhase: this.onPhase,
+      label: 'MCP authorization',
+      buildAuthUrl: async (redirect) => {
+        let clientId = this.oauth && this.oauth.clientId;
+        if (!clientId) {
+          if (!meta.registration_endpoint) {
+            throw new Error('This MCP server does not support automatic client registration. It needs a pre-registered OAuth client — Vertex cannot connect it yet.');
+          }
+          const register = async (withScope) => {
+            const reg = await fetchBounded(this.fetchImpl, meta.registration_endpoint, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -769,43 +876,37 @@ class HttpClient {
                 grant_types: ['authorization_code', 'refresh_token'],
                 response_types: ['code'],
                 token_endpoint_auth_method: 'none',
-                ...(scopes ? { scope: scopes } : {}),
+                ...(withScope && scopes ? { scope: scopes } : {}),
               }),
-            });
-            const regJson = await reg.json().catch(() => ({}));
-            if (!reg.ok || !regJson.client_id) {
-              server.close();
-              reject(new Error('MCP client registration was refused by this service (' + reg.status + (regJson.error_description ? ': ' + regJson.error_description : '') + '). This service only allows pre-approved OAuth clients, so Vertex cannot connect it until Zemmind Group registers Vertex with them.'));
-              return;
-            }
-            clientId = regJson.client_id;
-            this.oauth = { ...(this.oauth || {}), clientId };
+            }, { signal: this.signal, label: 'MCP sign-in registration', timeoutMs: this.oauthTimeoutMs });
+            return { reg, json: await reg.json().catch(() => ({})) };
+          };
+          let { reg, json: regJson } = await register(true);
+          // Some services reject the advertised scope list at
+          // registration; retry once without scope instead of failing.
+          if ((!reg.ok || !regJson.client_id) && scopes) ({ reg, json: regJson } = await register(false));
+          if (!reg.ok || !regJson.client_id) {
+            throw new Error('MCP client registration was refused by this service (' + reg.status + (regJson.error_description ? ': ' + regJson.error_description : '') + '). This service only allows pre-approved OAuth clients, so Vertex cannot connect it until Zemmind Group registers Vertex with them.');
           }
-          this._pendingClientId = clientId;
-          this._pendingVerifier = verifier;
-          const authUrl = meta.authorization_endpoint + '?' + new URLSearchParams({
-            response_type: 'code',
-            client_id: clientId,
-            redirect_uri: redirect,
-            code_challenge: challenge,
-            code_challenge_method: 'S256',
-            state,
-            resource: this.url,
-            ...(scopes ? { scope: scopes } : {}),
-          }).toString();
-          this.openExternal(authUrl);
-        } catch (e) {
-          try { server.close(); } catch { /* noop */ }
-          reject(e);
+          clientId = regJson.client_id;
+          this.oauth = { ...(this.oauth || {}), clientId };
         }
-      });
-      setTimeout(() => {
-        try { server.close(); } catch { /* noop */ }
-        reject(new Error('MCP authorization timed out. Please try connecting again.'));
-      }, 3 * 60 * 1000).unref();
+        this._pendingClientId = clientId;
+        this._pendingVerifier = verifier;
+        return meta.authorization_endpoint + '?' + new URLSearchParams({
+          response_type: 'code',
+          client_id: clientId,
+          redirect_uri: redirect,
+          code_challenge: challenge,
+          code_challenge_method: 'S256',
+          state,
+          resource: this.url,
+          ...(scopes ? { scope: scopes } : {}),
+        }).toString();
+      },
     });
-
-    const tokenRes = await this.fetchImpl(meta.token_endpoint, {
+    if (this.onPhase) this.onPhase('Finishing sign-in…');
+    const tokenRes = await fetchBounded(this.fetchImpl, meta.token_endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -816,7 +917,7 @@ class HttpClient {
         code_verifier: this._pendingVerifier,
         resource: this.url,
       }).toString(),
-    });
+    }, { signal: this.signal, label: 'MCP sign-in', timeoutMs: this.oauthTimeoutMs });
     const tokens = await tokenRes.json().catch(() => ({}));
     if (!tokenRes.ok || !tokens.access_token) {
       throw new Error('MCP token exchange failed: ' + (tokens.error_description || tokens.error || tokenRes.status));
@@ -843,55 +944,25 @@ class HttpClient {
     const state = b64url(crypto.randomBytes(16));
     const verifier = b64url(crypto.randomBytes(32));
     const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
-    const { code, redirectUri } = await new Promise((resolve, reject) => {
-      const server = http.createServer((req, res) => {
-        const u = new URL(req.url, 'http://localhost');
-        const page = (title, msg) => {
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-          res.end(`<!doctype html><html><body style="font-family:sans-serif;background:#09090B;color:#F4F4F5;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>${title}</h2><p>${msg}</p></div></body></html>`);
-        };
-        if (u.searchParams.get('error')) {
-          page('Connection cancelled', 'You can close this tab and return to Vertex.');
-          server.close();
-          reject(new Error('Google sign-in was cancelled.'));
-          return;
-        }
-        const got = u.searchParams.get('code');
-        if (!got) { page('Vertex', 'Waiting for Google sign-in…'); return; }
-        if (u.searchParams.get('state') !== state) {
-          page('Connection failed', 'Security check failed. Try again from Vertex.');
-          server.close();
-          reject(new Error('Google sign-in security check failed.'));
-          return;
-        }
-        page('Connected to Vertex', 'You can close this tab and return to the app.');
-        const port = server.address().port;
-        server.close();
-        resolve({ code: got, redirectUri: `http://localhost:${port}/callback` });
-      });
-      server.on('error', reject);
-      listenLoopback(server, () => {
-        const port = server.address().port;
-        const authUrl = preset.authorizationEndpoint + '?' + new URLSearchParams({
-          client_id: preset.clientId,
-          redirect_uri: `http://localhost:${port}/callback`,
-          response_type: 'code',
-          scope: preset.scopes,
-          code_challenge: challenge,
-          code_challenge_method: 'S256',
-          state,
-          access_type: 'offline',
-          prompt: 'select_account consent',
-          include_granted_scopes: 'true',
-        }).toString();
-        this.openExternal(authUrl);
-      });
-      setTimeout(() => {
-        try { server.close(); } catch { /* noop */ }
-        reject(new Error('Google sign-in timed out. Please try connecting again.'));
-      }, 3 * 60 * 1000).unref();
+    const { code, redirectUri } = await waitForOAuthCode({
+      state, openExternal: this.openExternal, signal: this.signal, onPhase: this.onPhase,
+      label: 'Google sign-in',
+      timeoutHint: ' If Google showed "Access blocked: Vertex has not completed the Google verification process", this Google account must be added as a test user (or Vertex must finish Google verification) before it can connect.',
+      buildAuthUrl: async (redirect) => preset.authorizationEndpoint + '?' + new URLSearchParams({
+        client_id: preset.clientId,
+        redirect_uri: redirect,
+        response_type: 'code',
+        scope: preset.scopes,
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state,
+        access_type: 'offline',
+        prompt: 'select_account consent',
+        include_granted_scopes: 'true',
+      }).toString(),
     });
-    const tokenRes = await this.fetchImpl(preset.tokenEndpoint, {
+    if (this.onPhase) this.onPhase('Finishing Google sign-in…');
+    const tokenRes = await fetchBounded(this.fetchImpl, preset.tokenEndpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -902,7 +973,7 @@ class HttpClient {
         ...(preset.clientSecret ? { client_secret: preset.clientSecret } : {}),
         code_verifier: verifier,
       }).toString(),
-    });
+    }, { signal: this.signal, label: 'Google sign-in', timeoutMs: this.oauthTimeoutMs });
     const tokens = await tokenRes.json().catch(() => ({}));
     if (!tokenRes.ok || !tokens.access_token) {
       throw new Error('Google sign-in failed: ' + (tokens.error_description || tokens.error || tokenRes.status));
@@ -1104,9 +1175,11 @@ const GITHUB_TOOLS = [
 ];
 
 class GitHubMcpClient {
-  constructor({ store, openExternal, getProjectPath, fetchImpl }) {
+  constructor({ store, openExternal, getProjectPath, fetchImpl, signal, onPhase }) {
     this.store = store;
     this.openExternal = openExternal;
+    this.signal = signal || null;
+    this.onPhase = onPhase || null;
     this.getProjectPath = getProjectPath;
     this.fetchImpl = fetchImpl || fetch;
     const saved = store ? store.getMcpSecret('github') : null;
@@ -1162,7 +1235,8 @@ class GitHubMcpClient {
       throw new Error('GitHub token missing — click Connect to sign in.');
     }
     const { githubAuthorize } = require('./github-oauth');
-    this.token = await githubAuthorize({ scope: 'repo read:user user:email', openExternal: this.openExternal, fetchImpl: this.fetchImpl });
+    if (this.onPhase) this.onPhase('Opening GitHub authorization in your browser…');
+    this.token = await githubAuthorize({ scope: 'repo read:user user:email', openExternal: this.openExternal, fetchImpl: this.fetchImpl, signal: this.signal, label: 'GitHub authorization', waitTimeoutMs: 5 * 60 * 1000 });
     const me = await this.api('/user');
     this.login = me.login || '';
     if (this.store) this.store.saveMcp('github', { secret: { githubToken: this.token, login: this.login } });
@@ -1300,12 +1374,48 @@ function splitCommand(command) {
   return parts;
 }
 
+/* Local catalog servers run via npx, which needs Node.js installed.
+   Check once, fast, so a missing Node fails in seconds with a clear
+   message instead of a minutes-long spinner and no website. */
+let npxAvailableCache = null;
+function checkNpxAvailable() {
+  if (npxAvailableCache !== null) return npxAvailableCache;
+  try {
+    const r = process.platform === 'win32'
+      ? spawnSync('cmd.exe', ['/c', 'npx', '--version'], { timeout: 8000, windowsHide: true, encoding: 'utf8' })
+      : spawnSync('npx', ['--version'], { timeout: 8000, encoding: 'utf8' });
+    npxAvailableCache = !!(r && r.status === 0 && /\d+\.\d+/.test(String(r.stdout || '')));
+  } catch { npxAvailableCache = false; }
+  return npxAvailableCache;
+}
+function resetNpxCacheForTests() { npxAvailableCache = null; }
+
+/* Parse a firebase_login tool result: either already signed in
+   (email), or a login URL + session ID the user must verify in the
+   browser before pasting back the authorization code. */
+function parseFirebaseLogin(result) {
+  const text = ((result && result.content) || [])
+    .map((c) => (c.type === 'text' ? c.text : ''))
+    .join('\n');
+  const urlMatch = /https:\/\/auth\.firebase\.tools\/login\?\S+/.exec(text);
+  const sessionMatch = /session ID is:\s*([A-Za-z0-9-]+)/i.exec(text);
+  const emailMatch = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.exec(text);
+  return {
+    text,
+    url: urlMatch ? urlMatch[0] : '',
+    sessionId: sessionMatch ? sessionMatch[1] : '',
+    email: !urlMatch && emailMatch ? emailMatch[0] : '',
+    isError: !!(result && result.isError),
+  };
+}
+
 function createMcpManager(opts) {
   const store = opts.store;
   const openExternal = opts.openExternal;
   const onStatusChanged = opts.onStatusChanged;
   const clients = new Map(); // id -> {client, tools, def}
-  const connecting = new Map();
+  const connecting = new Map(); // id -> { promise, controller, phase }
+  const pendingFirebase = new Map(); // id -> { client, tools, def, timer }
 
   function emitStatus() {
     if (onStatusChanged) {
@@ -1376,7 +1486,14 @@ function createMcpManager(opts) {
     if (clients.has(id)) {
       return { ok: true, toolCount: clients.get(id).tools.length, tools: toolNames(id) };
     }
-    if (connecting.has(id)) return connecting.get(id);
+    if (connecting.has(id)) return connecting.get(id).promise;
+    const controller = new AbortController();
+    if (connectOpts.signal) {
+      if (connectOpts.signal.aborted) controller.abort();
+      else connectOpts.signal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+    const entry = { promise: null, controller, phase: 'Connecting…' };
+    const onPhase = (phase) => { entry.phase = phase; emitStatus(); };
     const run = (async () => {
       const def = definitionFor(id);
       if (!def) {
@@ -1399,22 +1516,66 @@ function createMcpManager(opts) {
         tools = BUILTIN_TOOLS;
       } else if (def.kind === 'github-oauth') {
         client = new GitHubMcpClient({
-          store, openExternal,
+          store, openExternal, signal: controller.signal, onPhase,
           getProjectPath: () => store.getProjectPath(),
         });
         initResult = await client.initialize({ preserveOnFail: !!connectOpts.preserveOnFail });
         tools = await client.listTools();
       } else if (def.kind === 'stdio') {
-        client = new StdioClient(def, secretValue);
-        try {
-          initResult = await client.initialize();
-          tools = await client.listTools();
-        } catch (e) {
-          client.close();
-          throw e;
+        if (def.command === 'npx' && !(opts.checkNpx ? opts.checkNpx() : checkNpxAvailable())) {
+          throw new Error('Node.js is not installed on this computer, so this local MCP server cannot start. Install Node.js LTS from https://nodejs.org, restart Vertex, and connect again. (Remote MCPs like Notion and GitHub do not need Node.js.)');
+        }
+        const pending = def.firebaseLogin ? pendingFirebase.get(id) : null;
+        if (pending && connectOpts.firebaseAuthCode) {
+          // Resume the same Firebase server process that issued the
+          // login session; the code is only valid for that session.
+          clearTimeout(pending.timer);
+          pendingFirebase.delete(id);
+          client = pending.client; tools = pending.tools; initResult = pending.initResult;
+          onPhase('Finishing Firebase sign-in…');
+          const done = parseFirebaseLogin(await client.callTool('firebase_login', { authCode: String(connectOpts.firebaseAuthCode).trim() }));
+          if (done.isError || done.url || !done.email) {
+            client.close();
+            throw new Error('Firebase sign-in did not complete' + (done.text ? ': ' + done.text.slice(0, 240) : '. Check the authorization code and try connecting again.'));
+          }
+        } else {
+          if (pending) { clearTimeout(pending.timer); pending.client.close(); pendingFirebase.delete(id); }
+          client = new StdioClient(def, secretValue, { signal: controller.signal, onPhase });
+          try {
+            initResult = await client.initialize();
+            tools = await client.listTools();
+            if (def.firebaseLogin && !connectOpts.preserveOnFail
+              && tools.some((t) => t.name === 'firebase_login')) {
+              // Connect must actually sign in: firebase_login returns
+              // the browser login URL + session ID, or the signed-in
+              // email. Without this the plus button only started the
+              // server and no website ever opened.
+              onPhase('Checking Firebase sign-in…');
+              const login = parseFirebaseLogin(await client.callTool('firebase_login', {}));
+              if (login.url) {
+                const timer = setTimeout(() => {
+                  const p = pendingFirebase.get(id);
+                  if (p) { p.client.close(); pendingFirebase.delete(id); }
+                }, 10 * 60 * 1000);
+                if (timer.unref) timer.unref();
+                pendingFirebase.set(id, { client, tools, def, initResult, timer });
+                onPhase('Opening Firebase sign-in page in your browser…');
+                await openExternalChecked(openExternal, login.url, { signal: controller.signal, label: 'Firebase sign-in' });
+                const err = new Error('Finish Firebase sign-in in your browser, then paste the authorization code here.');
+                err.needsFirebaseCode = { url: login.url, sessionId: login.sessionId };
+                throw err;
+              }
+              if (login.isError) {
+                throw new Error('Firebase sign-in check failed' + (login.text ? ': ' + login.text.slice(0, 240) : '.'));
+              }
+            }
+          } catch (e) {
+            if (!e.needsFirebaseCode) client.close();
+            throw e;
+          }
         }
       } else {
-        client = new HttpClient(def, { store, id, openExternal, secretValue, preserveOnFail: !!connectOpts.preserveOnFail });
+        client = new HttpClient(def, { store, id, openExternal, secretValue, preserveOnFail: !!connectOpts.preserveOnFail, signal: controller.signal, onPhase });
         try {
           initResult = await client.initialize();
           tools = await client.listTools();
@@ -1492,7 +1653,9 @@ function createMcpManager(opts) {
       emitStatus();
       return { ok: true, toolCount: tools.length, tools: tools.map((t) => t.name) };
     })();
-    connecting.set(id, run);
+    entry.promise = run;
+    connecting.set(id, entry);
+    emitStatus();
     try {
       return await run;
     } catch (e) {
@@ -1510,7 +1673,17 @@ function createMcpManager(opts) {
     }
   }
 
+  function cancelConnect(id) {
+    const entry = connecting.get(id);
+    if (entry) { try { entry.controller.abort(); } catch { /* noop */ } }
+    const pending = pendingFirebase.get(id);
+    if (pending) { clearTimeout(pending.timer); pending.client.close(); pendingFirebase.delete(id); }
+    emitStatus();
+    return { ok: true, cancelled: !!entry };
+  }
+
   function disconnect(id) {
+    cancelConnect(id);
     const entry = clients.get(id);
     if (entry) { try { entry.client.close(); } catch { /* noop */ } clients.delete(id); }
     store.saveMcp(id, { connected: false, tools: [], secret: null });
@@ -1543,6 +1716,7 @@ function createMcpManager(opts) {
         savedConnected,
         needsReconnect: savedConnected && !isLive && !connecting.has(id),
         connecting: connecting.has(id),
+        connectPhase: connecting.has(id) ? connecting.get(id).phase : '',
         enabled: records[id].enabled !== false,
         tools: liveTools,
         savedTools: Array.isArray(records[id].tools) ? [...records[id].tools] : [],
@@ -1576,7 +1750,7 @@ function createMcpManager(opts) {
     // First-time connect has no saved record yet; still report connecting
     // so the UI loader/detail state stays correct until it settles.
     for (const id of connecting.keys()) {
-      if (!out[id]) out[id] = { connected: false, live: false, aiUsable: false, savedConnected: false, needsReconnect: false, connecting: true, enabled: true, tools: [], savedTools: [], toolCount: 0, savedToolCount: 0, disabledTools: [], toolStates: [], hasSecret: false, custom: null, lastError: '' };
+      if (!out[id]) out[id] = { connected: false, live: false, aiUsable: false, savedConnected: false, needsReconnect: false, connecting: true, connectPhase: connecting.get(id).phase, enabled: true, tools: [], savedTools: [], toolCount: 0, savedToolCount: 0, disabledTools: [], toolStates: [], hasSecret: false, custom: null, lastError: '' };
     }
     return out;
   }
@@ -1721,12 +1895,15 @@ function createMcpManager(opts) {
   function closeAll() {
     for (const entry of clients.values()) { try { entry.client.close(); } catch { /* noop */ } }
     clients.clear();
+    for (const pending of pendingFirebase.values()) { clearTimeout(pending.timer); try { pending.client.close(); } catch { /* noop */ } }
+    pendingFirebase.clear();
   }
 
-  return { connect, disconnect, status, setToolEnabled, allTools, callTool, reconnectAll, addCustom, uploadPlugin, removeCustom, definitionFor, closeAll };
+  return { connect, cancelConnect, disconnect, status, setToolEnabled, allTools, callTool, reconnectAll, addCustom, uploadPlugin, removeCustom, definitionFor, closeAll };
 }
 
 module.exports = {
   createMcpManager, catalogEntry, findSystemBrowser, parseSse, StdioClient, HttpClient, GitHubMcpClient, oauthDiscoveryUrls,
+  parseFirebaseLogin, checkNpxAvailable, resetNpxCacheForTests, fetchBounded, waitForOAuthCode,
   PROTOCOL_VERSION, CLIENT_INFO, APP_VERSION, REMOTE, FREE_MCP_IDS, GITHUB_PERMISSIONS_URL, GOOGLE_SERVERS, splitCommand,
 };

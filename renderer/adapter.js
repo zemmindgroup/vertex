@@ -2888,6 +2888,7 @@
       if (!e.mcp) continue;
       const rec = status[e.id];
       e.connecting = !!(rec && rec.connecting && !rec.connected);
+      e.connectPhase = (rec && rec.connectPhase) || '';
       if (rec && rec.connected) {
         e.installed = true; e.connected = true; e.connecting = false; e.setupRequired = false;
         e.enabled = rec.enabled !== false;
@@ -2921,6 +2922,30 @@
     if (window.__vertexRefreshCust) window.__vertexRefreshCust();
     const list = $('#mcpList');
     if (list && D.renderSettingsPage) D.renderSettingsPage('mcp');
+    renderMcpConnectingBanner();
+  }
+
+  /* While an MCP connects, always show WHAT is happening and a Cancel
+     button — never a bare spinner with no website and no way out. */
+  function renderMcpConnectingBanner() {
+    const ext = D.extensions.find((e) => e.mcp && e.connecting);
+    let banner = document.querySelector('.vx-mcp-connecting');
+    if (!ext) { if (banner) banner.remove(); return; }
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.className = 'vx-mcp-connecting';
+      banner.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:22px;z-index:9998;display:flex;align-items:center;gap:12px;max-width:min(92vw,560px);padding:12px 16px;border-radius:14px;background:var(--panel,#141416);color:var(--text,#f4f4f5);border:1px solid var(--border,#2a2a2e);box-shadow:0 12px 40px rgba(0,0,0,.45)';
+      document.body.appendChild(banner);
+    }
+    banner.innerHTML = '<span class="vx-spinner" aria-label="Connecting"></span>'
+      + '<span style="flex:1;line-height:1.4"><b>Connecting to ' + esc(ext.name) + '</b><br>'
+      + '<span style="opacity:.8">' + esc(ext.connectPhase || 'Connecting…') + '</span></span>'
+      + '<button class="btn" type="button" data-mcp-cancel="' + esc(ext.id) + '">Cancel</button>';
+    const cancelBtn = banner.querySelector('[data-mcp-cancel]');
+    cancelBtn.addEventListener('click', async () => {
+      cancelBtn.disabled = true;
+      try { if (V.mcp.cancelConnect) await V.mcp.cancelConnect(ext.id); } catch { /* connect call reports */ }
+    });
   }
 
   let mcpPolls = 0;
@@ -3018,6 +3043,41 @@
     });
   }
 
+  function firebaseCodePrompt(ext, needs) {
+    return new Promise((resolve) => {
+      const overlay = document.createElement('div');
+      overlay.className = 'modal-overlay';
+      overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999';
+      overlay.innerHTML = '<div role="dialog" aria-label="Firebase sign-in" style="background:var(--panel,#141416);color:var(--text,#f4f4f5);border:1px solid var(--border,#2a2a2e);border-radius:16px;max-width:480px;width:92%;padding:26px">'
+        + '<div style="display:flex;justify-content:center;margin-bottom:12px">' + D.brandIconHTML(ext, true) + '</div>'
+        + '<h3 style="margin:0 0 6px;text-align:center">Finish Firebase sign-in</h3>'
+        + '<p style="opacity:.8;margin:0 0 10px;text-align:center;line-height:1.5">The Firebase sign-in page opened in your browser. '
+        + (needs.sessionId ? 'First check the browser shows session ID <b>' + esc(needs.sessionId) + '</b>, then sign in and copy the authorization code.' : 'Sign in there and copy the authorization code.')
+        + '</p>'
+        + '<input type="text" id="firebaseCodeInput" placeholder="Paste authorization code" '
+        + 'style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid var(--border,#2a2a2e);background:var(--input,#1b1b1e);color:inherit" autocomplete="off">'
+        + '<div style="display:flex;gap:10px;justify-content:center;margin-top:16px;flex-wrap:wrap">'
+        + '<button class="btn" data-firebase-reopen>Reopen sign-in page</button>'
+        + '<button class="btn" data-firebase-cancel>Cancel</button>'
+        + '<button class="btn primary" data-firebase-connect>Connect</button></div></div>';
+      document.body.appendChild(overlay);
+      const input = overlay.querySelector('#firebaseCodeInput');
+      input.focus();
+      overlay.addEventListener('click', (e) => {
+        if (e.target.closest('[data-firebase-cancel]')) { overlay.remove(); resolve(null); }
+        if (e.target.closest('[data-firebase-reopen]') && V.shell && V.shell.openExternal) V.shell.openExternal(needs.url);
+        if (e.target.closest('[data-firebase-connect]')) {
+          const value = input.value.trim();
+          overlay.remove();
+          resolve(value || null);
+        }
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') overlay.querySelector('[data-firebase-connect]').click();
+      });
+    });
+  }
+
   async function connectMcpReal(ext) {
     const isLocalFree = ['fetch', 'filesystem', 'memory', 'sequentialthinking'].includes(ext.id);
     if (!isLocalFree && !navigator.onLine) {
@@ -3030,6 +3090,19 @@
     refreshMcpViews();
     try {
       let res = await V.mcp.connect(ext.id);
+      if (res && res.needsFirebaseCode) {
+        ext.connectPhase = 'Waiting for Firebase authorization code…';
+        refreshMcpViews();
+        const code = await firebaseCodePrompt(ext, res.needsFirebaseCode);
+        if (!code) {
+          if (V.mcp.cancelConnect) await V.mcp.cancelConnect(ext.id).catch(() => {});
+          D.toast(ext.name + ' not connected');
+          return false;
+        }
+        ext.connectPhase = 'Finishing Firebase sign-in…';
+        refreshMcpViews();
+        res = await V.mcp.connect(ext.id, null, code);
+      }
       if (res && res.needsSecret) {
         const secret = await secretPrompt(ext, res.needsSecret);
         if (!secret) { D.toast(ext.name + ' not connected'); return false; }
@@ -3044,7 +3117,7 @@
       return true;
     } catch (e) {
       ext.connected = false; ext.connecting = false; ext.tools = [];
-      D.toast(ext.name + ' not connected: ' + errText(e));
+      D.toast(/cancelled/i.test(errText(e)) ? ext.name + ' connection cancelled' : ext.name + ' not connected: ' + errText(e));
       refreshMcpViews();
       return false;
     } finally {

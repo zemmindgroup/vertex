@@ -695,3 +695,106 @@ test('manager: custom server with zero tools is not connected', async () => {
   assert.equal(mgr.status().custom_zero.connected, false);
   assert.equal(mgr.status().custom_zero.custom.version, ''); // never invented 1.0.0
 });
+
+test('firebase: metadata probe off, tools/list gets init budget, login result parsed', async () => {
+  const e = M.catalogEntry('firebase', ctx);
+  assert.equal(e.env.METADATA_SERVER_DETECTION, 'none');
+  assert.equal(e.firebaseLogin, true);
+  // listTools must not die at a hardcoded 60s (Firebase tools/list
+  // stalls on the GCP metadata probe; loader spun, no website opened).
+  const client = new M.StdioClient({ kind: 'stdio', command: 'npx', args: [], initTimeoutMs: 600000 }, '');
+  let seenTimeout = 0;
+  client.request = async (method, params, timeoutMs) => { seenTimeout = timeoutMs; return { tools: [{ name: 'firebase_login' }] }; };
+  await client.listTools();
+  assert.equal(seenTimeout, 600000);
+  const login = M.parseFirebaseLogin({ content: [{ type: 'text', text: 'Please visit this URL to login: https://auth.firebase.tools/login?code_challenge=x&session=abc\nYour session ID is: 23485\n' }] });
+  assert.match(login.url, /^https:\/\/auth\.firebase\.tools\/login\?/);
+  assert.equal(login.sessionId, '23485');
+  const done = M.parseFirebaseLogin({ content: [{ type: 'text', text: 'Logged in as user@example.com' }] });
+  assert.equal(done.email, 'user@example.com');
+  assert.equal(done.url, '');
+});
+
+test('remote OAuth: hung discovery times out, browser failure is fast, cancel works', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-mcp-oauth-'));
+  const store = createStore(dir, null);
+  const mk = (fetchImpl, openExternal, signal) => new M.HttpClient(
+    { kind: 'http', url: 'https://mcp.example.com/mcp' },
+    { store, id: 'notion', fetchImpl, openExternal, signal, oauthTimeoutMs: 300 });
+  const res401 = { status: 401, ok: false, headers: { get: (h) => h === 'www-authenticate' ? 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"' : null }, text: async () => '' };
+  // Discovery fetch that never answers must not spin forever.
+  const hung = mk(async (url, init) => {
+    if (String(url).endsWith('/mcp')) return res401;
+    return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+  }, () => {});
+  const t0 = Date.now();
+  await assert.rejects(() => hung.authorize(res401), /timed out/);
+  assert.ok(Date.now() - t0 < 5000, 'bounded discovery');
+  // Browser that cannot open fails fast with a clear message.
+  const metaFetch = async (url) => {
+    if (String(url).includes('oauth-protected-resource')) return { ok: true, json: async () => ({ authorization_servers: ['https://auth.example.com'], scopes_supported: ['read'] }) };
+    if (String(url).includes('.well-known')) return { ok: true, json: async () => ({ authorization_endpoint: 'https://auth.example.com/authorize', token_endpoint: 'https://auth.example.com/token', registration_endpoint: 'https://auth.example.com/register' }) };
+    if (String(url).includes('/register')) return { ok: true, status: 201, json: async () => ({ client_id: 'cid' }) };
+    throw new Error('unexpected ' + url);
+  };
+  const noBrowser = mk(metaFetch, () => { throw new Error('no browser'); });
+  await assert.rejects(() => noBrowser.authorize(res401), /could not open your browser/);
+  // Cancel while waiting in the browser rejects promptly.
+  const controller = new AbortController();
+  let openedUrl = '';
+  const waiting = mk(metaFetch, (u) => { openedUrl = u; }, controller.signal);
+  const promise = waiting.authorize(res401);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.match(openedUrl, /^https:\/\/auth\.example\.com\/authorize\?/);
+  controller.abort();
+  await assert.rejects(promise, /cancelled/);
+});
+
+test('manager: cancelConnect stops a connecting MCP; missing Node fails fast and clear', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-mcp-cancel-'));
+  const store = createStore(dir, null);
+  const mgr = M.createMcpManager({ store, openExternal: () => {}, homeDir: dir, dataDir: dir, checkNpx: () => false });
+  await assert.rejects(() => mgr.connect('firebase'), /Node\.js is not installed/);
+  assert.equal(mgr.status().firebase.connecting, false);
+  // Cancel a slow local server connect.
+  const slowPath = path.join(dir, 'slow.js');
+  fs.writeFileSync(slowPath, 'setTimeout(() => {}, 60000);\n');
+  const mgr2 = M.createMcpManager({ store, openExternal: () => {}, homeDir: dir, dataDir: dir });
+  mgr2.addCustom('custom_slow', { name: 'Slow', type: 'command', command: `${process.execPath} ${slowPath}` });
+  const promise = mgr2.connect('custom_slow');
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(mgr2.status().custom_slow.connecting, true);
+  assert.ok(mgr2.status().custom_slow.connectPhase.length > 0);
+  mgr2.cancelConnect('custom_slow');
+  await assert.rejects(promise, /cancelled/);
+  assert.equal(mgr2.status().custom_slow.connecting, false);
+});
+
+test('github authorize always asks account picker (no silent auto-login)', async () => {
+  const { githubAuthorize } = require('../src/github-oauth');
+  let authUrl = '';
+  const promise = githubAuthorize({
+    scope: 'repo read:user user:email',
+    openExternal: (u) => { authUrl = u; },
+    fetchImpl: async () => ({ json: async () => ({ access_token: 'tok' }) }),
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  const url = new URL(authUrl);
+  assert.equal(url.searchParams.get('prompt'), 'select_account');
+  const cb = new URL(url.searchParams.get('redirect_uri'));
+  cb.searchParams.set('code', 'abc');
+  cb.searchParams.set('state', url.searchParams.get('state'));
+  await fetch(cb);
+  assert.equal(await promise, 'tok');
+  // Adapter/main wiring: phase banner, Cancel, Firebase code prompt.
+  const adapter = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'adapter.js'), 'utf8');
+  const preload = fs.readFileSync(path.join(__dirname, '..', 'src', 'preload.js'), 'utf8');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  assert.ok(adapter.includes('renderMcpConnectingBanner'));
+  assert.ok(adapter.includes('data-mcp-cancel'));
+  assert.ok(adapter.includes('needsFirebaseCode'));
+  assert.ok(adapter.includes('session ID'));
+  assert.ok(preload.includes('cancelConnect'));
+  assert.ok(main.includes('mcp:cancelConnect'));
+  assert.ok(main.includes('needsFirebaseCode'));
+});

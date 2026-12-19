@@ -296,6 +296,13 @@ async function githubAuthorize({
       const authUrl = 'https://github.com/login/oauth/authorize?' + new URLSearchParams({
         client_id: CLIENT_ID, redirect_uri: redirectUri, scope, state,
         code_challenge: challenge, code_challenge_method: 'S256',
+        // Always show GitHub's account picker: without this, a browser
+        // already signed in to GitHub (with Vertex previously
+        // authorized) silently redirects back — no authorization is
+        // ever asked and the user cannot choose/confirm the account.
+        // GitHub offers no force-consent parameter; the full
+        // Authorize page still appears on first grant / scope change.
+        prompt: 'select_account',
       }).toString();
       try {
         await openExternalChecked(openExternal, authUrl, { timeoutMs: openTimeoutMs, signal, label });

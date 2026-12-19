@@ -98,7 +98,8 @@ contextBridge.exposeInMainWorld('vertex', {
     onDownloadProgress: (fn) => ipcRenderer.on('voice:downloadProgress', (_e, pct) => fn(pct)),
   },
   mcp: {
-    connect: (id, secret) => ipcRenderer.invoke('mcp:connect', { id, secret }),
+    connect: (id, secret, firebaseAuthCode) => ipcRenderer.invoke('mcp:connect', { id, secret, firebaseAuthCode }),
+    cancelConnect: (id) => ipcRenderer.invoke('mcp:cancelConnect', { id }),
     disconnect: (id) => ipcRenderer.invoke('mcp:disconnect', { id }),
     setConnected: (id, connected) => ipcRenderer.invoke('mcp:setConnected', { id, connected }),
     listTools: (id) => ipcRenderer.invoke('mcp:listTools', { id }),

@@ -602,7 +602,7 @@ function registerIpc() {
   ipcMain.handle('terminal:sendInput', (_e, { input } = {}) => terminal.sendInput(input));
   ipcMain.handle('shell:openExternal', (_e, { url } = {}) => {
     const u = String(url || '').trim();
-    if (/^(https?|exp):\/\//i.test(u)) { shell.openExternal(u); return true; }
+    if (/^(https?|exp):\/\//i.test(u)) return shell.openExternal(u).then(() => true);
     return false;
   });
   ipcMain.handle('clipboard:write', (_e, { text } = {}) => {
@@ -684,14 +684,16 @@ function registerIpc() {
   });
 
   const reportMcpConnect = (id) => { const login = store.getLogin() || {}; telemetry.usage({ email: login.email || '', userId: login.id || login.email || '', type: 'mcp_connect', mcp: id }); };
-  ipcMain.handle('mcp:connect', async (_e, { id, secret }) => {
+  ipcMain.handle('mcp:connect', async (_e, { id, secret, firebaseAuthCode }) => {
     try {
-      const r = await mcp.connect(id, { secret }); reportMcpConnect(id); return r;
+      const r = await mcp.connect(id, { secret, firebaseAuthCode }); reportMcpConnect(id); return r;
     } catch (e) {
       if (e.needsSecret) return { needsSecret: e.needsSecret, error: e.message };
+      if (e.needsFirebaseCode) return { needsFirebaseCode: e.needsFirebaseCode, error: e.message };
       throw e;
     }
   });
+  ipcMain.handle('mcp:cancelConnect', (_e, { id }) => mcp.cancelConnect(id));
   ipcMain.handle('mcp:disconnect', (_e, { id }) => mcp.disconnect(id));
   ipcMain.handle('mcp:setConnected', async (_e, { id, connected }) => {
     if (!connected) return mcp.disconnect(id);

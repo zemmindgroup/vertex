@@ -189,7 +189,7 @@ async function googleSignInInner(openExternal, opts = {}) {
     }
     timer = setTimeout(() => {
       finish(reject, authError('AUTH_TIMEOUT',
-        'Google sign-in timed out waiting in your browser. Please try again.'));
+        'Google sign-in timed out waiting in your browser. Please try again. If Google showed "Access blocked", this account is not an approved tester yet (Google Auth Platform > Audience > Test users).'));
     }, waitTimeoutMs);
     if (timer.unref) timer.unref();
 
