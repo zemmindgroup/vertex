@@ -3714,7 +3714,9 @@
     if (st.status === 'downloading') return 'Downloading Vertex ' + (st.version || '') + '… ' + (st.progress || 0) + '%';
     if (st.status === 'downloaded') return 'Vertex ' + (st.version || '') + ' is ready — restart to update.';
     if (st.status === 'up-to-date') return 'Vertex ' + (version || st.version || '') + ' is up to date.';
-    if (st.status === 'error') return 'Update check failed: ' + (st.error || 'unknown error');
+    if (st.status === 'error') return (st.errorKind === 'install' ? 'Update install failed: '
+      : st.errorKind === 'download' ? 'Update download failed: ' : 'Update check failed: ')
+      + (st.error || 'unknown error');
     if (st.status === 'dev') return 'Updates are checked in the installed app.';
     return 'Vertex ' + (version || '') + ' — updates check automatically.';
   }
@@ -3823,16 +3825,23 @@
       actions.style.display = st.status === 'downloaded' ? 'flex' : 'none';
       restartBtn.textContent = 'Restart to Update'; laterBtn.textContent = 'Later';
       el.style.display = 'block';
-    } else if (st.status === 'error' && updateWasDownloading) {
+    } else if (st.status === 'error' && (updateWasDownloading || st.errorKind === 'install')) {
       if (updateBannerDismissedFor === dismissKey) { el.style.display = 'none'; return; }
-      title.textContent = 'Update download failed';
+      title.textContent = st.errorKind === 'install' ? 'Update install failed'
+        : st.errorKind === 'check' ? 'Update check failed' : 'Update download failed';
       sub.textContent = st.error || 'Please check your connection and try again.';
       sub.title = sub.textContent;
       pct.textContent = '';
       track.style.display = 'none'; spin.style.display = 'none';
       actions.style.display = 'flex';
       restartBtn.textContent = 'Retry';
-      restartBtn.onclick = () => { updateWasDownloading = false; if (V.updates) V.updates.check().catch(() => {}); };
+      /* Install errors retry the install only — the installer is
+         already downloaded, never re-download it for a busy file. */
+      restartBtn.onclick = () => {
+        if (!V.updates) return;
+        if (st.errorKind === 'install') V.updates.install().catch(() => {});
+        else { updateWasDownloading = false; V.updates.check().catch(() => {}); }
+      };
       laterBtn.textContent = 'Dismiss';
       el.style.display = 'block';
     } else {
@@ -3864,7 +3873,7 @@
       } else if (updateUiState.status === 'up-to-date') {
         D.toast('Vertex ' + ((r && r.version) || updateUiState.version || '') + ' — you are up to date');
       } else if (updateUiState.status === 'error') {
-        D.toast('Update check failed: ' + (updateUiState.error || 'unknown error'));
+        D.toast(updateStatusText(updateUiState, r && r.version));
       } else if (updateUiState.status === 'dev') {
         D.toast('Updates are checked in the installed app');
       } else {
@@ -3901,7 +3910,8 @@
     const paint = (st, version) => {
       updateUiState = st || updateUiState;
       statusEl.textContent = updateStatusText(updateUiState, version);
-      installBtn.hidden = updateUiState.status !== 'downloaded';
+      installBtn.hidden = !(updateUiState.status === 'downloaded'
+        || (updateUiState.status === 'error' && updateUiState.errorKind === 'install'));
     };
     if (V.updates) {
       V.updates.state().then((r) => paint(r.state, r.version)).catch(() => paint(null));

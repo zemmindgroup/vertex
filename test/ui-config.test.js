@@ -209,3 +209,21 @@ test('installer is single-install: pinned guid, forced mode, idempotent PATH', (
   assert.match(main, /app\.on\('second-instance', \(_event, argv, workingDirectory\)/);
   assert.match(updater, /'\/S', '--updated', '--force-run'/);
 });
+
+test('update spawn EBUSY: busy installer is retried, never shown raw or as download failure', () => {
+  // spawn errors are async: must listen, retry busy locks, quit only after real spawn
+  assert.match(updater, /child\.once\('error'/);
+  assert.match(updater, /child\.once\('spawn'/);
+  assert.match(updater, /isBusyError\(e\) && attempt < 9/);
+  assert.match(updater, /errorKind: 'install', error: friendlyError\(e, 'install'\)/);
+  assert.ok(!updater.includes("error: String((e && e.message)"), 'raw spawn error must not reach the user');
+  // download goes to a unique .part file, waits for close, renames with busy fallback
+  assert.match(updater, /\.part`/);
+  assert.match(updater, /out\.once\('close'/);
+  assert.match(updater, /Vertex-\$\{version\}-\$\{Date\.now\(\)\}/);
+  // already-downloaded installer for same version is reused, not re-downloaded
+  assert.match(updater, /existingInstaller\(app, info\.downloadUrl, info\.latestVersion\)/);
+  // UI labels install errors correctly and Retry reinstalls without re-downloading
+  assert.match(adapter, /'Update install failed'/);
+  assert.match(adapter, /st\.errorKind === 'install'\) V\.updates\.install\(\)/);
+});
