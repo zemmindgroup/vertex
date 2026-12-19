@@ -21,7 +21,7 @@ const path = require('path');
 const { installPlugin, removePluginFiles, explainMcpError, PluginError } = require('./mcp-plugin');
 
 const PROTOCOL_VERSION = '2025-03-26';
-const CLIENT_INFO = { name: 'Vertex', version: '0.1.0' };
+const CLIENT_INFO = { name: 'Vertex', version: '0.1.2' };
 const GITHUB_MCP_CLIENT_ID = (process.env.VERTEX_GITHUB_CLIENT_ID || 'Ov23liiaKQ6o90Zkl9PY').trim();
 const GITHUB_PERMISSIONS_URL = `https://github.com/settings/connections/applications/${GITHUB_MCP_CLIENT_ID}`;
 
@@ -267,7 +267,7 @@ function catalogEntry(id, ctx) {
       // firebase_login tool opens the Google sign-in and returns the
       // login URL/session for the user; project tools then use that
       // account. No API key.
-      return { kind: 'stdio', command: 'npx', args: ['-y', 'firebase-tools@latest', 'mcp'], cwd: project, initTimeoutMs: 300000 };
+      return { kind: 'stdio', command: 'npx', args: ['-y', 'firebase-tools@latest', 'mcp'], cwd: project, initTimeoutMs: 600000 };
     case 'shopify':
       // Official Shopify Dev MCP (local, no authentication): Shopify
       // docs, API schemas and GraphQL/Liquid/theme validation. It does

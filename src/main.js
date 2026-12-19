@@ -86,7 +86,11 @@ function createWindow() {
     height: 900,
     minWidth: 900,
     minHeight: 600,
-    frame: false, // Vertex custom window controls (design), not OS defaults
+    // Windows/Linux: Vertex custom controls. Mac: native traffic lights
+    // (close/minimize/zoom top-left), no Windows controls at all.
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 14 } }
+      : { frame: false }),
     backgroundColor: '#0E1014',
     title: 'Vertex',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),

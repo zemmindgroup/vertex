@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron');
    Raw API keys never come back to the renderer. */
 contextBridge.exposeInMainWorld('vertex', {
   isDesktop: true,
+  platform: process.platform,
   notify: (title, body, onlyWhenUnfocused) =>
     ipcRenderer.invoke('notify:show', { title, body, onlyWhenUnfocused }),
   win: {

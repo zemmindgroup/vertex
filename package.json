@@ -20,8 +20,27 @@
     },
     "mac": {
       "category": "public.app-category.developer-tools",
-      "target": "dmg",
-      "icon": "build/icon.png"
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Vertex uses the microphone only for voice typing when you press the mic button."
+      },
+      "extraResources": [
+        {
+          "from": "build/whisper/mac",
+          "to": "whisper/mac"
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -76,7 +95,11 @@
         "repo": "vertex",
         "releaseType": "release"
       }
-    ]
+    ],
+    "dmg": {
+      "artifactName": "Vertex.dmg",
+      "title": "Vertex"
+    }
   },
   "description": "Vertex \u2014 desktop AI development agent. Bring your own API keys; no built-in AI.",
   "devDependencies": {
@@ -94,9 +117,10 @@
     "start": "electron .",
     "test": "node --test test/providers.test.js test/mcp.test.js test/agent-tools.test.js test/chats.test.js test/terminal.test.js test/backend.test.js test/telemetry.test.js",
     "dist:win:portable": "electron-builder --win portable",
-    "dist:installer": "electron-builder --win nsis --publish never"
+    "dist:installer": "electron-builder --win nsis --publish never",
+    "dist:mac": "electron-builder --mac dmg --universal --publish never"
   },
-  "version": "0.1.1",
+  "version": "0.1.2",
   "dependencies": {
     "electron-updater": "^6.3.9"
   }

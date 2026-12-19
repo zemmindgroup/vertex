@@ -16,7 +16,7 @@ const { transcribeWithKey, transcribeWithGemini } = require('./providers');
 
 function localWhisperPaths(userDataDir) {
   const exe = process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli';
-  const plat = process.platform === 'win32' ? 'win' : 'linux';
+  const plat = process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : 'linux';
   const roots = [
     process.resourcesPath ? path.join(process.resourcesPath, 'whisper') : null, // packaged app
     path.join(__dirname, '..', 'build', 'whisper'), // dev checkout

@@ -72,5 +72,5 @@ module.exports = {
   },
   /* Returns backend update-check JSON or null (no backend / offline). */
   updateCheck: (version) =>
-    request(`/api/update-check?version=${encodeURIComponent(version || appVersion || '0.0.0')}`, { method: 'GET' }),
+    request(`/api/update-check?version=${encodeURIComponent(version || appVersion || '0.0.0')}&platform=${encodeURIComponent(process.platform)}`, { method: 'GET' }),
 };

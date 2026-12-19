@@ -117,14 +117,16 @@ async function handleRequest(req, res, getDb) {
         const latest = await db.collection('app_updates')
           .find({}).sort({ releaseDate: -1 }).limit(1).toArray()
           .then((r) => r[0] || null).catch(() => null);
-        if (!latest || !latest.version || !latest.downloadUrl) {
+        const platform = url.searchParams.get('platform') || '';
+        const platformUrl = platform === 'darwin' ? (latest && latest.macUrl) : (latest && (latest.windowsUrl || latest.downloadUrl));
+        if (!latest || !latest.version || !platformUrl) {
           return send(res, 200, { ok: true, db: true, updateAvailable: false, currentVersion: current });
         }
         const updateAvailable = compareVersions(current, latest.version) < 0;
         return send(res, 200, {
           ok: true, db: true, updateAvailable, currentVersion: current,
           latestVersion: String(latest.version),
-          downloadUrl: updateAvailable ? String(latest.downloadUrl) : undefined,
+          downloadUrl: updateAvailable ? String(platformUrl) : undefined,
           releaseNotes: latest.releaseNotes ? String(latest.releaseNotes).slice(0, 2000) : '',
           mandatory: !!latest.mandatory,
           releaseDate: latest.releaseDate || null,

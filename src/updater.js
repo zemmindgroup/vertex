@@ -30,7 +30,8 @@ async function downloadInstaller(url, destDir, version) {
   const res = await fetch(url, { signal: AbortSignal.timeout(10 * 60 * 1000) });
   if (!res.ok || !res.body) throw new Error(`Download failed (HTTP ${res.status})`);
   fs.mkdirSync(destDir, { recursive: true });
-  const dest = path.join(destDir, `VertexInstaller-${version}.exe`);
+  const ext = process.platform === 'darwin' ? 'dmg' : 'exe';
+  const dest = path.join(destDir, `Vertex-${version}.${ext}`);
   const total = Number(res.headers.get('content-length')) || 0;
   let received = 0;
   const out = fs.createWriteStream(dest);
@@ -67,6 +68,13 @@ function installDownloaded(app) {
     return false;
   }
   try {
+    if (process.platform === 'darwin') {
+      // Mac: open the DMG so the user drags Vertex to Applications.
+      const child = spawn('open', [downloadedInstaller], { detached: true, stdio: 'ignore' });
+      child.unref();
+      setState({ status: 'installing' });
+      return true;
+    }
     // NSIS silent install; runAfterFinish relaunches Vertex.
     const child = spawn(downloadedInstaller, ['/S'], { detached: true, stdio: 'ignore' });
     child.unref();

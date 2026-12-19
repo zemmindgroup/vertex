@@ -18,7 +18,10 @@
 
   const esc = D.esc;
   const styleEl = document.createElement('style');
+  if (V.platform === 'darwin') document.body.classList.add('platform-darwin');
   styleEl.textContent = [
+    'body.platform-darwin .win-controls{display:none!important}',
+    'body.platform-darwin .menubar{padding-left:86px}',
     '.approval-card{width:min(970px,100%);background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:14px 16px;display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}',
     '.approval-card .ap-body{flex:1;min-width:220px}.approval-card .ap-title{font-weight:600;display:flex;gap:8px;align-items:center}',
     '.approval-card .ap-detail{opacity:.8;margin-top:4px;word-break:break-word}.approval-card .ap-actions{display:flex;gap:8px;flex-wrap:wrap}',
