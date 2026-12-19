@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 
-let state = { status: 'idle', version: null, error: null, progress: 0 };
+let state = { status: 'idle', version: null, error: null, progress: 0, receivedBytes: 0, totalBytes: 0 };
 let downloadedInstaller = null;
 let getWindowFn = null;
 let telemetryRef = null;
@@ -34,6 +34,9 @@ async function downloadInstaller(url, destDir, version) {
   const dest = path.join(destDir, `Vertex-${version}.${ext}`);
   const total = Number(res.headers.get('content-length')) || 0;
   let received = 0;
+  let lastEmit = 0;
+  let lastProgress = -1;
+  setState({ status: 'downloading', progress: 0, receivedBytes: 0, totalBytes: total });
   const out = fs.createWriteStream(dest);
   const reader = res.body.getReader();
   for (;;) {
@@ -41,7 +44,15 @@ async function downloadInstaller(url, destDir, version) {
     if (done) break;
     received += value.length;
     if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', r));
-    if (total) setState({ status: 'downloading', progress: Math.round((received / total) * 100) });
+    /* Throttle: a 200 MB installer arrives in thousands of chunks;
+       emit at most ~4x/sec (or on each whole-percent change) so the
+       main-UI progress banner stays smooth without flooding IPC. */
+    const progress = total ? Math.min(100, Math.round((received / total) * 100)) : 0;
+    const now = Date.now();
+    if (progress !== lastProgress || now - lastEmit >= 250) {
+      lastProgress = progress; lastEmit = now;
+      setState({ status: 'downloading', progress, receivedBytes: received, totalBytes: total });
+    }
   }
   await new Promise((resolve, reject) => { out.end(resolve); out.on('error', reject); });
   if (received < 1024 * 1024) throw new Error('Downloaded installer looks incomplete');
@@ -94,14 +105,14 @@ async function checkBackendUpdate(app, dialog, manual) {
     return { ok: false, reason: 'no-backend' };
   }
   if (!info.updateAvailable) {
-    setState({ status: 'up-to-date', version: app.getVersion(), error: null, progress: 0 });
+    setState({ status: 'up-to-date', version: app.getVersion(), error: null, progress: 0, receivedBytes: 0, totalBytes: 0 });
     return { ok: true, updateAvailable: false, version: app.getVersion() };
   }
-  setState({ status: 'downloading', version: info.latestVersion, progress: 0, error: null });
+  setState({ status: 'downloading', version: info.latestVersion, progress: 0, receivedBytes: 0, totalBytes: 0, error: null });
   try {
     downloadedInstaller = await downloadInstaller(
       info.downloadUrl, path.join(app.getPath('userData'), 'updates'), info.latestVersion);
-    setState({ status: 'downloaded', version: info.latestVersion, progress: 100 });
+    setState({ status: 'downloaded', version: info.latestVersion, progress: 100, receivedBytes: state.totalBytes || state.receivedBytes });
     await promptRestart(app, dialog, info.latestVersion, info.mandatory);
     return { ok: true, updateAvailable: true, version: info.latestVersion };
   } catch (e) {
@@ -127,6 +138,13 @@ function initElectronUpdaterFallback(app, dialog) {
   try { ({ autoUpdater } = require('electron-updater')); } catch { return null; }
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('update-available', (info) => {
+    setState({ status: 'downloading', version: info.version, progress: 0, receivedBytes: 0, totalBytes: 0, error: null });
+  });
+  autoUpdater.on('download-progress', (p) => {
+    setState({ status: 'downloading', progress: Math.round(p.percent || 0),
+      receivedBytes: p.transferred || 0, totalBytes: p.total || 0 });
+  });
   autoUpdater.on('update-downloaded', async (info) => {
     setState({ status: 'downloaded', version: info.version, progress: 100 });
     const win = getWindowFn && getWindowFn();

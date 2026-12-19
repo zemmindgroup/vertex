@@ -33,3 +33,17 @@ test('top-menu Check for Updates runs the real updater, never a hardcoded toast'
   assert.match(updater, /let checkInFlight = null;/);
   assert.match(updater, /checkInFlight = runCheck\(manual\)\.finally/);
 });
+
+test('update download progress is visible on the main UI, not only Settings', () => {
+  assert.match(adapter, /id = 'vxUpdateBanner'/);
+  assert.match(adapter, /Downloading update…/);
+  assert.match(adapter, /V\.updates\.onEvent\(\(st\) => paintUpdateBanner\(st\)\)/);
+  assert.match(adapter, /Restart to Update/);
+  assert.match(adapter, /fmtMB\(st\.receivedBytes\)/);
+  assert.match(updater, /receivedBytes: received, totalBytes: total/);
+  assert.match(updater, /download-progress/);
+});
+
+test('first release version is 0.1.0', () => {
+  assert.equal(pkg.version, '0.1.0');
+});

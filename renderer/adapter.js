@@ -3350,6 +3350,119 @@
     if (st.status === 'dev') return 'Updates are checked in the installed app.';
     return 'Vertex ' + (version || '') + ' — updates check automatically.';
   }
+  /* ---------- visible update progress (main UI) ----------
+     Downloading used to be visible only inside Settings, so on the
+     main screen there was no way to tell an update was downloading.
+     This banner lives bottom-left on every screen: spinner + % + MB
+     while downloading, then "Restart to Update" when ready. */
+  let updateBannerDismissedFor = '';
+  let updateWasDownloading = false;
+  function fmtMB(bytes) {
+    if (!bytes) return '';
+    return (bytes / (1024 * 1024)).toFixed(bytes >= 100 * 1024 * 1024 ? 0 : 1) + ' MB';
+  }
+  function ensureUpdateBanner() {
+    let el = document.getElementById('vxUpdateBanner');
+    if (el) return el;
+    if (!document.getElementById('vxUpdateBannerStyle')) {
+      const style = document.createElement('style');
+      style.id = 'vxUpdateBannerStyle';
+      style.textContent = '@keyframes vxUpdateSpin{to{transform:rotate(360deg)}}'
+        + '#vxUpdateBanner{transition:opacity .2s ease,transform .2s ease}'
+        + '#vxUpdateBanner .vx-ub-spin{animation:vxUpdateSpin .8s linear infinite}';
+      document.head.appendChild(style);
+    }
+    el = document.createElement('div');
+    el.id = 'vxUpdateBanner';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    el.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:930;width:min(340px,calc(100vw - 32px));'
+      + 'background:var(--panel);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);'
+      + 'padding:14px 16px;display:none;color:var(--text);font-family:var(--ui-font)';
+    el.innerHTML = '<div style="display:flex;align-items:center;gap:10px">'
+      + '<span class="vx-ub-spin" id="vxUbSpin" style="width:16px;height:16px;flex:none;border-radius:50%;'
+      + 'border:2px solid var(--border);border-top-color:var(--accent)"></span>'
+      + '<div style="min-width:0;flex:1"><div id="vxUbTitle" style="font-weight:600;font-size:.9643rem"></div>'
+      + '<div id="vxUbSub" style="color:var(--muted);font-size:.8571rem;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div></div>'
+      + '<span id="vxUbPct" style="font-weight:600;font-size:.9643rem;color:var(--accent)"></span></div>'
+      + '<div id="vxUbTrack" role="progressbar" aria-label="Update download progress" aria-valuemin="0" aria-valuemax="100" '
+      + 'style="height:6px;border-radius:999px;background:var(--hover);margin-top:11px;overflow:hidden">'
+      + '<div id="vxUbFill" style="height:100%;width:0%;border-radius:999px;background:var(--accent);transition:width .25s ease"></div></div>'
+      + '<div id="vxUbActions" style="display:none;gap:8px;margin-top:12px">'
+      + '<button id="vxUbRestart" type="button" style="flex:1;padding:7px 14px;border-radius:999px;border:1px solid var(--accent);'
+      + 'background:var(--accent);color:var(--btn-text,#0b1002);font-weight:600;cursor:pointer">Restart to Update</button>'
+      + '<button id="vxUbLater" type="button" style="padding:7px 14px;border-radius:999px;border:1px solid var(--border);'
+      + 'background:var(--hover);color:var(--text);cursor:pointer">Later</button></div>';
+    document.body.appendChild(el);
+    /* Restart/Retry handler is set per-state in paintUpdateBanner
+       (onclick only, so it can never fire twice). */
+    el.querySelector('#vxUbLater').addEventListener('click', () => {
+      updateBannerDismissedFor = (updateUiState.status || '') + ':' + (updateUiState.version || '');
+      el.style.display = 'none';
+    });
+    return el;
+  }
+  function paintUpdateBanner(st) {
+    if (!st) return;
+    updateUiState = st;
+    const el = ensureUpdateBanner();
+    const title = el.querySelector('#vxUbTitle');
+    const sub = el.querySelector('#vxUbSub');
+    const pct = el.querySelector('#vxUbPct');
+    const fill = el.querySelector('#vxUbFill');
+    const track = el.querySelector('#vxUbTrack');
+    const spin = el.querySelector('#vxUbSpin');
+    const actions = el.querySelector('#vxUbActions');
+    const restartBtn = el.querySelector('#vxUbRestart');
+    const laterBtn = el.querySelector('#vxUbLater');
+    const dismissKey = (st.status || '') + ':' + (st.version || '');
+    if (st.status === 'downloading') {
+      updateWasDownloading = true;
+      const progress = Math.max(0, Math.min(100, Number(st.progress) || 0));
+      title.textContent = 'Downloading update…';
+      sub.textContent = 'Vertex ' + (st.version || '')
+        + (st.totalBytes ? ' · ' + fmtMB(st.receivedBytes) + ' of ' + fmtMB(st.totalBytes)
+          : (st.receivedBytes ? ' · ' + fmtMB(st.receivedBytes) + ' downloaded' : ''));
+      pct.textContent = progress + '%';
+      fill.style.width = progress + '%';
+      track.setAttribute('aria-valuenow', String(progress));
+      track.style.display = ''; spin.style.display = ''; actions.style.display = 'none';
+      el.style.display = 'block';
+    } else if (st.status === 'downloaded' || st.status === 'installing') {
+      if (updateBannerDismissedFor === dismissKey && st.status === 'downloaded') { el.style.display = 'none'; return; }
+      title.textContent = st.status === 'installing' ? 'Installing update…' : 'Update ready';
+      sub.textContent = 'Vertex ' + (st.version || '') + (st.status === 'installing' ? '' : ' — restart to finish updating');
+      pct.textContent = '100%';
+      fill.style.width = '100%';
+      track.setAttribute('aria-valuenow', '100');
+      track.style.display = ''; spin.style.display = st.status === 'installing' ? '' : 'none';
+      actions.style.display = st.status === 'downloaded' ? 'flex' : 'none';
+      restartBtn.textContent = 'Restart to Update'; laterBtn.textContent = 'Later';
+      el.style.display = 'block';
+    } else if (st.status === 'error' && updateWasDownloading) {
+      if (updateBannerDismissedFor === dismissKey) { el.style.display = 'none'; return; }
+      title.textContent = 'Update download failed';
+      sub.textContent = st.error || 'Please check your connection and try again.';
+      sub.title = sub.textContent;
+      pct.textContent = '';
+      track.style.display = 'none'; spin.style.display = 'none';
+      actions.style.display = 'flex';
+      restartBtn.textContent = 'Retry';
+      restartBtn.onclick = () => { updateWasDownloading = false; if (V.updates) V.updates.check().catch(() => {}); };
+      laterBtn.textContent = 'Dismiss';
+      el.style.display = 'block';
+    } else {
+      if (st.status !== 'error') updateWasDownloading = false;
+      el.style.display = 'none';
+    }
+    if (st.status === 'downloaded') {
+      restartBtn.onclick = () => { if (V.updates) V.updates.install().catch(() => {}); };
+    }
+  }
+  if (V.updates) {
+    V.updates.onEvent((st) => paintUpdateBanner(st));
+    V.updates.state().then((r) => { if (r && r.state) paintUpdateBanner(r.state); }).catch(() => {});
+  }
   /* Top-menu "Check for Updates" must run the real backend check.
      It previously showed a hardcoded "0.1.0 — you are up to date"
      toast without contacting the update server. */
