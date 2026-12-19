@@ -25,7 +25,9 @@ async function request(pathname, options) {
       signal: AbortSignal.timeout(8000),
     });
     const body = await res.json().catch(() => null);
-    if (!res.ok) return body ? { ...body, ok: false, status: res.status } : null;
+    // HTTP failure must stay distinguishable from "no update" etc.,
+    // even when the server sent no JSON body.
+    if (!res.ok) return { ...(body || {}), ok: false, status: res.status, error: (body && body.error) || `Backend request failed (HTTP ${res.status})` };
     return body;
   } catch { return null; /* offline-safe */ }
 }
@@ -39,13 +41,26 @@ function post(pathname, data) {
 }
 
 function base() {
-  return { appVersion, os: process.platform };
+  // Privacy: OS/IP/location are never sent, stored, or shown.
+  // (platform is only used locally to pick the update download URL
+  // in updateCheck's query, never persisted by the backend.)
+  return { appVersion };
+}
+const FORBIDDEN_KEYS = new Set(['os', 'ip', 'ipaddress', 'ip_address', 'location', 'country', 'city', 'useragent', 'user_agent', 'platform']);
+function cleanEvent(event) {
+  const out = {};
+  for (const [k, v] of Object.entries(event || {})) {
+    if (!FORBIDDEN_KEYS.has(k.toLowerCase())) out[k] = v;
+  }
+  return out;
 }
 
 module.exports = {
   DEFAULT_BACKEND_URL,
   configure,
   getBackendUrl,
+  _base: base,
+  _cleanEvent: cleanEvent,
   login: (profile) => {
     if (!profile) return Promise.resolve(null);
     const user = {
@@ -56,9 +71,9 @@ module.exports = {
     };
     return post('/api/login', { user, ...base() });
   },
-  usage: (event) => post('/api/usage', { ...(event || {}), ...base() }),
-  feedback: (fb) => post('/api/feedback', { ...(fb || {}), ...base() }),
-  deleteAccount: (u) => post('/api/account/delete', { ...(u || {}), ...base() }),
+  usage: (event) => post('/api/usage', { ...cleanEvent(event), ...base() }),
+  feedback: (fb) => post('/api/feedback', { ...cleanEvent(fb), ...base() }),
+  deleteAccount: (u) => post('/api/account/delete', { ...cleanEvent(u), ...base() }),
   chatTitle: (email, chatTitle) => {
     if (!chatTitle) return Promise.resolve(null);
     return post('/api/usage', {

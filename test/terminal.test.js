@@ -220,3 +220,42 @@ s.listen(0, '127.0.0.1', () => { console.log('Local: http://127.0.0.1:' + s.addr
     await term.stopServer();
   }
 });
+
+test('probe: HTTP error status and TCP-only are never healthy', async () => {
+  const http = require('http');
+  const { probeServerLive } = require('../src/terminal');
+  const srv = http.createServer((req, res) => { res.writeHead(500); res.end('boom'); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const httpProbe = await probeServerLive(`http://127.0.0.1:${port}/`, port, 1500);
+    assert.equal(httpProbe.reachable, true);
+    assert.equal(httpProbe.healthy, false);
+    assert.equal(httpProbe.statusCode, 500);
+    const tcpProbe = await probeServerLive(null, port, 1500);
+    assert.equal(tcpProbe.reachable, true);
+    assert.equal(tcpProbe.healthy, false);
+  } finally { srv.close(); }
+});
+
+test('stopServer only reports stopped after the process is actually dead (SIGTERM-ignoring server)', async () => {
+  if (process.platform === 'win32') return; // taskkill /F path
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-stubborn-'));
+  const script = path.join(dir, 'stubborn.js');
+  fs.writeFileSync(script, [
+    "process.on('SIGTERM', () => {});",
+    "const http = require('http');",
+    "const s = http.createServer((req, res) => { res.writeHead(200); res.end('ok'); });",
+    "s.listen(0, '127.0.0.1', () => console.log('Local: http://127.0.0.1:' + s.address().port));",
+  ].join('\n'));
+  const term = createTerminal({ getRoot: () => dir, homeDir: dir });
+  const res = await term.startServer(`node "${script}"`, { readyTimeoutMs: 8000 });
+  assert.equal(res.ok, true);
+  const t0 = Date.now();
+  const stopped = await term.stopServer(undefined, { timeoutMs: 6000 });
+  assert.deepEqual(stopped.failed, []);
+  assert.equal(stopped.stopped.length, 1);
+  assert.equal(term.listServers().length, 0);
+  // It had to escalate past SIGTERM, so this cannot be instant-fake.
+  assert.ok(Date.now() - t0 >= 1000, 'stop waited for real death');
+});

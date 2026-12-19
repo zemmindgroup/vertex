@@ -3,7 +3,21 @@
    Electron backend (window.vertex). Loaded after the design script.
    In a plain browser (no window.vertex) everything stays as designed. */
 (function () {
-  if (!window.vertex || !window.__vertexDesign) return;
+  const isElectron = /Electron/i.test(navigator.userAgent || '');
+  if (!window.vertex || !window.__vertexDesign) {
+    // In Electron a missing bridge/design is a real failure: say so on
+    // screen instead of silently leaving a fake demo that looks usable.
+    if (isElectron || window.vertex) {
+      const box = document.createElement('div');
+      box.setAttribute('role', 'alert');
+      box.style.cssText = 'position:fixed;inset:0;z-index:999999;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--bg,#09090b);color:var(--text,#f4f4f5);font-family:inherit';
+      box.innerHTML = '<div style="max-width:480px;border:1px solid var(--border,#333);border-radius:16px;padding:24px;background:var(--panel,#141416)">'
+        + '<div style="font-weight:700;font-size:1.1rem;margin-bottom:8px">Vertex could not start</div>'
+        + '<p style="line-height:1.6;opacity:.85">The desktop bridge failed to load, so sign-in, chat and projects are unavailable. Please restart Vertex. If this keeps happening, reinstall the latest version.</p></div>';
+      document.body.appendChild(box);
+    }
+    return;
+  }
   const V = window.vertex;
   const D = window.__vertexDesign;
   const $ = (s, r) => (r || document).querySelector(s);
@@ -171,7 +185,7 @@
 
   /* ---------- settings + providers persistence ---------- */
   // Empty first run, immediately: no seeded model/conversations/projects.
-  for (const p of D.providers) { p.connected = false; p.key = ''; p.models = []; if (D.state.model && D.state.model.providerId === id) D.state.model = null; p.models = []; }
+  for (const p of D.providers) { p.connected = false; p.key = ''; p.models = []; }
   D.projects.length = 0;
   if (D.conversations) D.conversations.length = 0;
   if (D.fileIndex) D.fileIndex.length = 0;
@@ -219,7 +233,7 @@
         ta.remove();
       } catch { /* ignore */ }
     }
-    if (btn && btn.isConnected) {
+    if (ok && btn && btn.isConnected) {
       const prevHtml = btn.dataset.prevCopyHtml || btn.innerHTML;
       btn.dataset.prevCopyHtml = prevHtml;
       btn.classList.add('copied');
@@ -464,6 +478,8 @@
         if (s[k] !== undefined) D.state[k] = s[k];
       }
       if (s.projectRules && typeof s.projectRules === 'object') D.state.projectRules = { ...s.projectRules };
+      D.state.archivedConvIds = Array.isArray(s.archivedConvIds) ? s.archivedConvIds.filter((x) => typeof x === 'string') : [];
+      D.state.mcpToolStates = (s.mcpToolStates && typeof s.mcpToolStates === 'object') ? s.mcpToolStates : {};
       if (!D.state.font) D.state.font = 'Vertex Sans';
       if (!D.state.fontSize) D.state.fontSize = '14px';
       D.state.preset = D.normalizePreset ? D.normalizePreset(D.state.preset) : (D.state.preset || 'Turbo');
@@ -498,16 +514,28 @@
       // Restore saved projects + conversations (real local persistence).
       // First run has none: no seeded model, no fake chats/projects.
       try { savedChats = await V.chats.get(); } catch (e) { savedChats = { projects: [], conversations: [] }; }
-      // Prune leftover empty "New conversation" placeholders + optional 30-day auto-archive.
+      // Prune leftover empty "New conversation" placeholders. Auto-archive
+      // only marks old chats archived (restorable) — it never deletes them.
       if (savedChats && Array.isArray(savedChats.conversations)) {
         const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
-        const removeIds = savedChats.conversations
-          .filter((c) => (((!c.messages || !c.messages.length) && c.title === 'New conversation')
-            || (D.state.autoArchive && !c.pinned && (Number(c.updatedAt) || 0) < cutoff)))
+        const emptyIds = savedChats.conversations
+          .filter((c) => (!c.messages || !c.messages.length) && c.title === 'New conversation')
           .map((c) => c.id);
-        if (removeIds.length) {
-          savedChats.conversations = savedChats.conversations.filter((c) => !removeIds.includes(c.id));
-          removeIds.forEach((id) => V.chats.deleteConversation(id).catch(() => {}));
+        if (emptyIds.length) {
+          savedChats.conversations = savedChats.conversations.filter((c) => !emptyIds.includes(c.id));
+          emptyIds.forEach((id) => V.chats.deleteConversation(id).catch(() => {}));
+        }
+        if (D.state.autoArchive) {
+          const oldIds = savedChats.conversations
+            .filter((c) => !c.pinned && (Number(c.updatedAt) || 0) < cutoff)
+            .map((c) => c.id);
+          const known = new Set(D.state.archivedConvIds || []);
+          let changed = false;
+          oldIds.forEach((id) => { if (!known.has(id)) { known.add(id); changed = true; } });
+          if (changed) {
+            D.state.archivedConvIds = [...known];
+            pendingSettingsFlush = true;
+          }
         }
       }
       syncDesignLists();
@@ -551,6 +579,8 @@
       autoArchive: !!s.autoArchive,
       confirmDelete: !!s.confirmDelete,
       projectRules: s.projectRules || {},
+      archivedConvIds: Array.isArray(s.archivedConvIds) ? s.archivedConvIds : [],
+      mcpToolStates: (s.mcpToolStates && typeof s.mcpToolStates === 'object') ? s.mcpToolStates : {},
       steps: s.steps || 'Default',
       showProjectName: s.showProjectName !== false,
       rpanelWidth: s.rpanelWidth || null,
@@ -558,6 +588,7 @@
     };
   }
   let settingsLoaded=false;
+  let pendingSettingsFlush=false;
   function persistSettingsNow() {
     if(!settingsLoaded) return;
     const norm = D.normalizePreset(D.state.preset);
@@ -594,12 +625,22 @@
         const modelId = $('#customModel').value.trim();
         if (!name || !url || key.length < 10) { D.toast('Enter name, base URL and a valid API key.'); return; }
         const id = 'custom' + Date.now();
+        custom.disabled = true; custom.textContent = 'Testing…';
+        // Verify first: nothing is saved or shown connected unless the
+        // provider actually answers with this key and base URL.
+        const res = await V.providers.test(id, key, url);
+        if (!res || res.ok !== true) throw new Error((res && res.error) || 'Provider test failed — check the base URL and API key.');
+        const returned = Array.isArray(res.models) ? res.models : [];
+        let models = returned.map((m) => ({ ...m, on: modelId ? m.id === modelId : false }));
+        const modelVerified = !modelId || models.some((m) => m.id === modelId);
+        if (models.length && !models.some((m) => m.on)) models[0].on = true;
         await V.providers.saveKey(id, key, { baseUrl: url, name });
-        const models = modelId ? [{ name: modelId, id: modelId, on: true }] : [];
         await V.providers.setModels(id, models);
         D.providers.push({ id, name, desc: 'Custom OpenAI-compatible provider.', endpoint: url.replace(/^https?:\/\//, ''), key: '••••••••••••', connected: true, models });
         D.refreshModelLabel(); D.renderSettingsPage('providers');
-        D.toast(name + ' added');
+        D.toast(modelVerified
+          ? name + ' connected — ' + models.length + ' models verified'
+          : name + ' connected, but model "' + modelId + '" was not returned by the provider, so it was not enabled.');
         return;
       }
       const btn = save || test || fetchBtn || disc;
@@ -622,6 +663,7 @@
         if (!p.local && !key) { D.toast('Paste a valid ' + p.name + ' API key first.'); return; }
         btn.disabled = true; btn.textContent = 'Testing…';
         const res = await V.providers.test(id, key || undefined);
+        if (!res || res.ok !== true) throw new Error((res && res.error) || 'Provider test failed.');
         await V.providers.saveKey(id, key);
         p.connected = true; p.key = '••••••••••••';
         if (res.models && res.models.length) {
@@ -638,6 +680,7 @@
         if (!p.local && !navigator.onLine) { D.toast('No internet connection — check your internet and try again.'); return; }
         btn.disabled = true; btn.textContent = 'Testing…';
         const res = await V.providers.test(id, key || undefined);
+        if (!res || res.ok !== true) throw new Error((res && res.error) || 'Provider test failed.');
         btn.disabled = false; btn.textContent = 'Test';
         D.toast(p.name + ' connection OK — ' + res.modelCount + ' models available');
         return;
@@ -645,7 +688,9 @@
       if (fetchBtn) {
         if (!p.local && !navigator.onLine) { D.toast('No internet connection — check your internet and try again.'); return; }
         btn.disabled = true; btn.textContent = 'Fetching…';
-        p.models = await V.providers.fetchModels(id);
+        const fetched = await V.providers.fetchModels(id);
+        if (!Array.isArray(fetched)) throw new Error('Provider did not return a model list.');
+        p.models = fetched;
         p.connected = true;
         D.refreshModelLabel(); D.renderSettingsPage('providers');
         D.toast('Fetched ' + p.models.length + ' models from ' + p.name);
@@ -681,62 +726,121 @@
     });
   }
 
+  window.__vertexQuit = () => { if (V.win.quit) V.win.quit(); else V.win.close(); };
+  window.__vertexWindowAction = (kind) => {
+    if (kind === 'min') V.win.minimize();
+    else if (kind === 'max') V.win.maximize();
+    else if (kind === 'close') V.win.close();
+    else if (kind === 'quit') window.__vertexQuit();
+  };
+
   /* ---------- real login ---------- */
-  let loginPending = false;
+  let loginAttempt = 0;
+  function loginErrorBox() { return document.querySelector('#loginError'); }
+  function showLoginError(msg) {
+    const box = loginErrorBox();
+    if (box) { box.textContent = msg; box.hidden = !msg; }
+  }
   document.addEventListener('click', async (ev) => {
+    const cancelBtn = ev.target.closest('#loginCancelBtn');
+    if (cancelBtn) {
+      ev.preventDefault(); ev.stopPropagation();
+      loginAttempt++; // stale promise results are ignored after cancel
+      cancelBtn.hidden = true;
+      document.querySelectorAll('[data-login]').forEach((x) => {
+        x.disabled = false; x.removeAttribute('aria-disabled'); x.classList.remove('loading');
+        const l = x.querySelector('.login-btn-label');
+        if (l && x.dataset.label) l.textContent = x.dataset.label;
+      });
+      const scr = document.querySelector('#loginScreen');
+      if (scr) { scr.classList.remove('busy'); scr.removeAttribute('aria-busy'); }
+      showLoginError('Sign-in cancelled. Choose Google or GitHub to try again.');
+      if (V.auth && V.auth.cancel) {
+        try { await V.auth.cancel(); } catch (e) { showLoginError('Sign-in cancelled here, but cancelling in the browser failed: ' + errText(e)); }
+      }
+      return;
+    }
     const b = ev.target.closest('[data-login]');
-    if (!b || loginPending) return;
+    if (!b) return;
     ev.preventDefault(); ev.stopPropagation();
-    loginPending = true;
+    const attempt = ++loginAttempt;
+    const providerName = b.dataset.login === 'github' ? 'GitHub' : 'Google';
+    showLoginError('');
     const buttons = [...document.querySelectorAll('[data-login]')];
     const labels = buttons.map((x) => {
       const l = x.querySelector('.login-btn-label');
-      return { x, l, old: l ? l.textContent : '' };
+      return { x, l, old: x.dataset.label || (l ? l.textContent : '') };
     });
-    // Both buttons lock while one login is pending: no duplicate starts.
     buttons.forEach((x) => { x.disabled = true; x.setAttribute('aria-disabled', 'true'); });
     b.classList.add('loading');
     const label = b.querySelector('.login-btn-label');
     if (label) label.textContent = b.dataset.login === 'github'
       ? 'Waiting for GitHub authorization…' : 'Waiting for Google sign-in…';
+    const scr = document.querySelector('#loginScreen');
+    if (scr) { scr.classList.add('busy'); scr.setAttribute('aria-busy', 'true'); }
+    const cancel = document.querySelector('#loginCancelBtn');
+    if (cancel) cancel.hidden = false;
     const withTimeout = (promise) => Promise.race([
       promise,
       new Promise((_, reject) => setTimeout(
-        () => reject(new Error('Login failed. Please try again.')), 90 * 1000)),
+        () => reject(new Error(providerName + ' sign-in timed out waiting for browser authorization. Finish signing in in your browser, or try again.')), 90 * 1000)),
     ]);
     try {
       let profile;
       if (b.dataset.login === 'github') {
         await V.auth.githubStart();
+        if (attempt !== loginAttempt) return;
         profile = await withTimeout(V.auth.githubWait());
       } else {
         profile = await withTimeout(V.auth.google());
       }
+      if (attempt !== loginAttempt) return; // cancelled while waiting
+      if (!profile || (!profile.email && !profile.name)) {
+        throw new Error(providerName + ' sign-in did not return an account. Please try again.');
+      }
+      showLoginError('');
       window.__vertexSetProfile(profile);
       if (D.hideLogin) D.hideLogin();
-      D.toast('Signed in as ' + (profile.email || profile.name || 'user'));
+      D.toast('Signed in as ' + (profile.email || profile.name));
     } catch (e) {
-      D.toast(e && /blocked/i.test(String(e.message || e)) ? 'This account has been blocked by the administrator. You cannot sign in to Vertex.' : 'Login failed. Please try again.');
+      if (attempt !== loginAttempt) return;
+      const raw = String((e && e.message) || e || '');
+      const msg = /blocked/i.test(raw)
+        ? 'This account has been blocked by the administrator. You cannot sign in to Vertex.'
+        : providerName + ' sign-in failed: ' + errText(e);
+      showLoginError(msg);
+      D.toast(msg);
     } finally {
-      loginPending = false;
-      labels.forEach(({ x, l, old }) => {
-        x.disabled = false; x.removeAttribute('aria-disabled');
-        x.classList.remove('loading');
-        if (l) l.textContent = old;
-      });
+      if (attempt === loginAttempt) {
+        if (cancel) cancel.hidden = true;
+        if (scr) { scr.classList.remove('busy'); scr.removeAttribute('aria-busy'); }
+        labels.forEach(({ x, l, old }) => {
+          x.disabled = false; x.removeAttribute('aria-disabled');
+          x.classList.remove('loading');
+          if (l) l.textContent = old;
+        });
+      }
     }
   }, true);
   if (V.auth && V.auth.onBlocked) V.auth.onBlocked((msg) => { D.toast(msg || 'This account has been blocked by the administrator.'); setTimeout(() => location.reload(), 1500); });
   let currentProfile = null;
+  function providerLabel(prof) {
+    if (!prof) return '';
+    if (prof.provider === 'github') return 'GitHub';
+    if (prof.provider === 'google') return 'Google';
+    return '';
+  }
   function renderProfile() {
     const prof = currentProfile;
+    const prov = providerLabel(prof);
+    if (D.setAuthMethod) D.setAuthMethod(prof ? prof.provider : null);
     document.querySelectorAll('#profileBtn').forEach((btn) => {
       const av = btn.querySelector('.avatar');
       const pn = btn.querySelector('.pn');
       const pe = btn.querySelector('.pe');
       if (prof) {
-        const wantPn = prof.name || prof.email || 'Vertex User';
-        const wantPe = prof.email || ('Signed in with ' + (prof.provider === 'github' ? 'GitHub' : 'Google'));
+        const wantPn = prof.name || prof.email || (prov ? 'Signed in with ' + prov : 'Signed in');
+        const wantPe = prof.email || (prov ? 'Signed in with ' + prov : 'Signed in');
         if (pn && pn.textContent !== wantPn) pn.textContent = wantPn;
         if (pe && pe.textContent !== wantPe) pe.textContent = wantPe;
         if (av) {
@@ -746,7 +850,7 @@
               av.innerHTML = '<img src="' + esc(prof.picture) + '" alt="">';
             }
           } else {
-            const initial = (prof.name || prof.email || 'V').trim().charAt(0).toUpperCase();
+            const initial = (prof.name || prof.email || '?').trim().charAt(0).toUpperCase() || '?';
             if (av.dataset.pic || av.textContent !== initial) {
               delete av.dataset.pic;
               av.textContent = initial;
@@ -754,26 +858,29 @@
           }
         }
       } else {
-        if (pn && pn.textContent !== 'Vertex User') pn.textContent = 'Vertex User';
+        if (pn && pn.textContent !== 'Not signed in') pn.textContent = 'Not signed in';
         if (pe && pe.textContent !== 'Not signed in') pe.textContent = 'Not signed in';
-        if (av && (av.dataset.pic || av.textContent !== 'V')) {
+        if (av && (av.dataset.pic || av.textContent !== '?')) {
           delete av.dataset.pic;
-          av.textContent = 'V';
+          av.textContent = '?';
         }
       }
     });
-    // Settings > General account row (idempotent so MutationObserver never loops)
+    // Settings > General account row: find it via the Sign out button.
+    const signOutBtn = document.querySelector('#signOutBtn');
+    const row = signOutBtn && signOutBtn.closest('.row');
+    if (row) {
+      const t = row.querySelector('.r-t');
+      const d = row.querySelector('.r-d');
+      const wantName = prof ? (prof.name || prof.email || 'Account') : 'Not signed in';
+      const wantDesc = prof
+        ? [prof.email, prov ? 'Signed in with ' + prov : ''].filter(Boolean).join(' · ')
+          + '. Your API keys stay on this computer; messages and file content you send go to your chosen AI provider, and MCP calls go to that MCP service.'
+        : 'Your API keys stay on this computer; messages and file content you send go to your chosen AI provider, and MCP calls go to that MCP service.';
+      if (t && t.textContent !== wantName) t.textContent = wantName;
+      if (d && d.textContent !== wantDesc) d.textContent = wantDesc;
+    }
     if (prof) {
-      const wantName = prof.name || prof.email || 'Vertex User';
-      const wantDesc = (prof.email || '') + ' · Signed in with '
-        + (prof.provider === 'github' ? 'GitHub' : 'Google') + '. Your own API keys stay on this computer.';
-      document.querySelectorAll('.r-t').forEach((el) => {
-        if (el.textContent.trim() === 'Vertex User' && el.textContent !== wantName) {
-          el.textContent = wantName;
-          const desc = el.parentElement && el.parentElement.querySelector('.r-d');
-          if (desc && desc.textContent !== wantDesc) desc.textContent = wantDesc;
-        }
-      });
       const wantMenu = (prof.name || '') + (prof.email ? ' · ' + prof.email : '');
       document.querySelectorAll('.m-label').forEach((el) => {
         if (/Not signed in|Signed in with/.test(el.textContent) && wantMenu && el.textContent !== wantMenu) {
@@ -906,7 +1013,7 @@
     const thinkText = workRow.querySelector('.vx-think-text');
     let focusTitle = 'Working';
     let thinkStartedAt = Date.now();
-    let isThinking = true;
+    let isThinking = false;
     workRow.querySelector('.worked').addEventListener('click', () => {
       detail.hidden = !detail.hidden;
       if (chevron) chevron.textContent = detail.hidden ? 'chevron_right' : 'expand_more';
@@ -1058,7 +1165,8 @@
       return el;
     }
     if (firstStep) {
-      setThinking(true);
+      // No fake "Thinking": that label appears only on a real backend
+      // thinking phase event (step.toolName === 'thinking').
       addStep('first', firstStep, 'running');
     }
     function addOutput(key, chunk) {
@@ -1136,13 +1244,15 @@
         ? '<span class="srv-broken">Page Error · HTTP ' + srv.httpStatus + '</span>'
         : (srv.verified
           ? '<span class="srv-verified">' + (srv.httpStatus ? 'Verified · HTTP ' + srv.httpStatus : 'Verified Live') + '</span>'
-          : '');
+          : '<span class="srv-broken">Not verified yet</span>');
       const titleText = brokenHttp
         ? 'Dev Server Error (HTTP ' + srv.httpStatus + ')'
-        : (isExpo ? 'Expo Go Server Running' : 'Dev Server Running');
+        : srv.verified
+          ? (isExpo ? 'Expo Go Server Running' : 'Dev Server Running')
+          : (isExpo ? 'Expo server started — page not verified yet' : 'Dev server started — page not verified yet');
       card.innerHTML = (qr ? '<div class="srv-qr">' + qr + '</div>' : '')
         + '<div class="srv-body">'
-        + '<div class="srv-head"><span class="srv-dot' + (brokenHttp ? ' warn' : '') + '"></span><span>' + titleText + '</span>' + verifyBadge + '</div>'
+        + '<div class="srv-head"><span class="srv-dot' + (brokenHttp || !srv.verified ? ' warn' : '') + '"></span><span>' + titleText + '</span>' + verifyBadge + '</div>'
         + (mobileUrl ? '<div class="srv-link-row"><b>Mobile (Expo Go):</b> <a class="srv-link" data-open-url="' + esc(mobileUrl) + '">' + esc(mobileUrl) + '</a>'
           + '<button class="btn" type="button" data-copy-text="' + esc(mobileUrl) + '"><span class="ms">content_copy</span><span>Copy</span></button></div>' : '')
         + (srv.url ? '<div class="srv-link-row"><b>Local:</b> <a class="srv-link" data-open-url="' + esc(srv.url) + '">' + esc(srv.url) + '</a>'
@@ -1186,7 +1296,7 @@
         + '<span class="sp"></span><button class="btn" type="button" data-open-review-panel><span class="ms">rate_review</span>Review</button></div>';
       const btn = changesBar.querySelector('[data-open-review-panel]');
       if (btn) btn.addEventListener('click', () => {
-        reviewIndex = Math.max(0, realChanges.length - changes.length);
+        reviewIndex = 0;
         D.openPanel('review');
       });
     }
@@ -1212,14 +1322,14 @@
         if (lastPlanTasks && lastPlanTasks.length) {
           const settledPlan = lastPlanTasks.map((t) => {
             if (t.status === 'in_progress') return { ...t, status: ok ? 'done' : 'error' };
-            if (ok && t.status === 'pending') return { ...t, status: 'done' };
+            if (t.status === 'pending') return { ...t, status: ok ? 'pending' : 'error' };
             return t;
           });
           setPlan(settledPlan);
         }
         for (const s of [...stepLog]) {
           if (s.status === 'running') {
-            addStep(s.key, s.text.replace(/…$/, ''), ok ? 'done' : 'denied', s.meta);
+            addStep(s.key, s.text.replace(/…$/, ''), ok ? 'done' : 'error', s.meta);
           }
         }
         const secs = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
@@ -1295,7 +1405,10 @@
       if (comment && currentConvId && V.chats && V.chats.setMessageFeedback) {
         const bar = cBtn.closest('.msg-actions'); const wrap = cBtn.closest('.agent-reply-wrap'); const msgIdx = wrap && wrap.dataset.msgIndex !== undefined ? Number(wrap.dataset.msgIndex) : -1;
         const on = bar && bar.querySelector('[data-msg-fb].on');
-        V.chats.setMessageFeedback(currentConvId, msgIdx, on ? on.getAttribute('data-msg-fb') : null, comment, feedbackMeta(msgIdx)).catch(() => {});
+        try {
+          await V.chats.setMessageFeedback(currentConvId, msgIdx, on ? on.getAttribute('data-msg-fb') : null, comment, feedbackMeta(msgIdx));
+          D.toast('Feedback sent — thank you');
+        } catch (e) { D.toast('Feedback could not be saved: ' + errText(e)); }
       }
       return;
     }
@@ -1304,18 +1417,26 @@
       ev.preventDefault(); ev.stopPropagation();
       const bar = fbBtn.closest('.msg-actions');
       const wrap = fbBtn.closest('.agent-reply-wrap');
+      const prevOn = bar ? bar.querySelector('[data-msg-fb].on') : null;
       const on = fbBtn.classList.contains('on');
       if (bar) bar.querySelectorAll('[data-msg-fb]').forEach((x) => x.classList.remove('on'));
       const nextVal = on ? null : fbBtn.dataset.msgFb;
       if (nextVal) fbBtn.classList.add('on');
       const msgIdx = wrap && wrap.dataset.msgIndex !== undefined ? Number(wrap.dataset.msgIndex) : -1;
-      if (currentConvId && msgIdx >= 0 && V.chats && V.chats.setMessageFeedback) {
-        V.chats.setMessageFeedback(currentConvId, msgIdx, nextVal, '', feedbackMeta(msgIdx)).then((updated) => {
-          const conv = savedConv(currentConvId);
-          if (conv && updated) conv.messages = updated.messages;
-        }).catch(() => {});
+      if (!currentConvId || msgIdx < 0 || !V.chats || !V.chats.setMessageFeedback) {
+        if (bar) bar.querySelectorAll('[data-msg-fb]').forEach((x) => x.classList.toggle('on', x === prevOn));
+        D.toast('Feedback could not be saved — this chat is not stored yet.');
+        return;
       }
-      D.toast(nextVal ? 'Feedback saved' : 'Feedback removed');
+      try {
+        const updated = await V.chats.setMessageFeedback(currentConvId, msgIdx, nextVal, '', feedbackMeta(msgIdx));
+        const conv = savedConv(currentConvId);
+        if (conv && updated) conv.messages = updated.messages;
+        D.toast(nextVal ? 'Feedback saved' : 'Feedback removed');
+      } catch (e) {
+        if (bar) bar.querySelectorAll('[data-msg-fb]').forEach((x) => x.classList.toggle('on', x === prevOn));
+        D.toast('Feedback could not be saved: ' + errText(e));
+      }
       return;
     }
     const openTerm = ev.target.closest('[data-open-term]');
@@ -1336,7 +1457,7 @@
       if (V.terminal && V.terminal.sendInput) {
         V.terminal.sendInput(stdinBtn.dataset.termStdin).then((ok) => {
           D.toast(ok ? 'Sent to terminal' : 'No running process waiting for input');
-        }).catch(() => {});
+        }).catch((e) => D.toast('Could not send to terminal: ' + errText(e)));
       }
       return;
     }
@@ -1349,7 +1470,7 @@
           termLiveState.servers = [];
           renderTerminalStatusBar();
           D.toast('Terminal task stopped');
-        }).catch(() => {});
+        }).catch((e) => D.toast('Could not stop terminal task: ' + errText(e)));
       }
     }
   });
@@ -1358,7 +1479,7 @@
   if (V.chat.onStep) {
     V.chat.onStep((step) => {
       if (step.change) {
-        realChanges.push({ ...step.change, id: 'chg' + Date.now() + realChanges.length });
+        realChanges.push({ ...step.change, convId: currentConvId, id: 'chg' + Date.now() + realChanges.length });
       }
       if (step.status === 'done' && ['write_file', 'edit_file', 'copy_or_move_file', 'delete_file', 'run_terminal'].includes(step.toolName)) {
         refreshProjectFilesLive();
@@ -1422,15 +1543,17 @@
     if (diff < 86400000) return Math.floor(diff / 3600000) + 'h';
     return Math.floor(diff / 86400000) + 'd';
   }
+  function archivedIdSet() { return new Set(D.state.archivedConvIds || []); }
   function syncDesignLists() {
+    const archived = archivedIdSet();
     D.projects.length = 0;
-    for (const p of savedChats.projects) D.projects.push({ name: p.name, convs: [] });
+    for (const p of savedChats.projects) D.projects.push({ name: p.name, path: p.path || '', convs: [] });
     if (D.conversations) {
       D.conversations.length = 0;
       for (const c of savedChats.conversations) {
         D.conversations.push({
           id: c.id, title: c.title, project: c.projectName || '',
-          time: relTime(c.updatedAt), pinned: !!c.pinned,
+          time: relTime(c.updatedAt), pinned: !!c.pinned, archived: archived.has(c.id),
         });
       }
     }
@@ -1446,7 +1569,9 @@
       const rec = await V.chats.saveProject({ name, path: path || null });
       const i = savedChats.projects.findIndex((p) => p.id === rec.id);
       if (i >= 0) savedChats.projects[i] = rec; else savedChats.projects.unshift(rec);
-      if (!D.projects.some((p) => p.name === rec.name)) D.projects.unshift({ name: rec.name, convs: [] });
+      const existing = D.projects.find((p) => p.name === rec.name);
+      if (existing) existing.path = rec.path || existing.path || '';
+      else D.projects.unshift({ name: rec.name, path: rec.path || '', convs: [] });
       return rec;
     } catch (e) { return null; }
   }
@@ -1608,9 +1733,31 @@
     if (menuBtn) menuProjectName = menuBtn.dataset.projMenu;
   }, true);
 
-  async function deleteSavedConversation(conv, archived, skipConfirm) {
-    if (!conv) return;
-    if (!skipConfirm && !archived && D.state.confirmDelete !== false) {
+  function archiveSavedConversation(conv) {
+    if (!conv) return false;
+    const ids = new Set(D.state.archivedConvIds || []);
+    ids.add(conv.id);
+    D.state.archivedConvIds = [...ids];
+    const entry = D.conversations && D.conversations.find((c) => c.id === conv.id);
+    if (entry) entry.archived = true;
+    persistSettingsNow();
+    document.querySelectorAll('.menu-pop,.menu').forEach((m) => m.remove());
+    if (currentConvId === conv.id || D.state.convId === conv.id) {
+      currentConvId = null;
+      D.state.convId = null;
+      D.goHome();
+    } else D.renderSidebar();
+    D.toast('Conversation archived — restore it in Settings > Conversations');
+    return true;
+  }
+  window.__vertexArchiveCurrent = () => {
+    const conv = currentConvId ? savedConv(currentConvId) : null;
+    if (conv) archiveSavedConversation(conv);
+    else D.toast('Open a saved conversation first, then archive it.');
+  };
+  async function deleteSavedConversation(conv, skipConfirm) {
+    if (!conv) return false;
+    if (!skipConfirm && D.state.confirmDelete !== false) {
       document.querySelectorAll('.menu-pop,.menu').forEach((m) => m.remove());
       const ok = await window.__vertexConfirm(
         'Delete chat?',
@@ -1618,27 +1765,43 @@
         'Delete chat', true);
       if (!ok) return false;
     }
+    try {
+      await V.chats.deleteConversation(conv.id);
+    } catch (e) {
+      D.toast('Chat could not be deleted: ' + errText(e));
+      return false;
+    }
     savedChats.conversations = savedChats.conversations.filter((c) => c.id !== conv.id);
     if (D.conversations) {
       const i = D.conversations.findIndex((c) => c.id === conv.id);
       if (i >= 0) D.conversations.splice(i, 1);
     }
-    V.chats.deleteConversation(conv.id).catch(() => {});
+    D.state.archivedConvIds = (D.state.archivedConvIds || []).filter((id) => id !== conv.id);
+    persistSettingsNow();
     document.querySelectorAll('.menu-pop,.menu').forEach((m) => m.remove());
     if (currentConvId === conv.id || D.state.convId === conv.id) {
       currentConvId = null;
       D.state.convId = null;
       D.goHome();
     } else D.renderSidebar();
-    D.toast(archived ? 'Conversation archived' : 'Conversation deleted');
+    D.toast('Conversation deleted');
     return true;
   }
   async function togglePinConversation(conv) {
     if (!conv) return;
-    conv.pinned = !conv.pinned;
+    const prev = !!conv.pinned;
+    conv.pinned = !prev;
     const entry = D.conversations && D.conversations.find((c) => c.id === conv.id);
     if (entry) entry.pinned = conv.pinned;
-    await V.chats.setPinned(conv.id, conv.pinned).catch(() => {});
+    try {
+      await V.chats.setPinned(conv.id, conv.pinned);
+    } catch (e) {
+      conv.pinned = prev;
+      if (entry) entry.pinned = prev;
+      D.renderSidebar();
+      D.toast('Pin could not be saved: ' + errText(e));
+      return;
+    }
     D.renderSidebar();
     D.toast(conv.pinned ? 'Conversation pinned' : 'Conversation unpinned');
   }
@@ -1656,7 +1819,7 @@
       ev.preventDefault(); ev.stopPropagation();
       const id = delBtn.dataset.convDel;
       const conv = savedConv(id) || findSavedConv(id);
-      if (conv) deleteSavedConversation(conv, false, false);
+      if (conv) deleteSavedConversation(conv, false);
     }
   }, true);
   async function deleteSavedProject(name) {
@@ -1667,6 +1830,12 @@
       '"' + name + '" and its chats will be removed from Vertex. Files on disk are not deleted. This cannot be undone.',
       'Delete project', true);
     if (!ok) return false;
+    try {
+      await V.chats.deleteProject(name);
+    } catch (e) {
+      D.toast('Project could not be deleted: ' + errText(e));
+      return false;
+    }
     savedChats.projects = savedChats.projects.filter((p) => p.name !== name);
     savedChats.conversations = savedChats.conversations.filter((c) => c.projectName !== name);
     const pi = D.projects.findIndex((p) => p.name === name);
@@ -1677,7 +1846,6 @@
       }
     }
     if (currentConvId && !savedConv(currentConvId)) { currentConvId = null; D.state.convId = null; }
-    V.chats.deleteProject(name).catch(() => {});
     document.querySelectorAll('.menu-pop,.menu').forEach((m) => m.remove());
     if (D.state.project === name) D.state.project = null;
     if (project && project.name === name) {
@@ -1699,7 +1867,8 @@
       if ((label === 'Delete' || label === 'Archive') && menuConv) {
         ev.preventDefault(); ev.stopPropagation();
         const conv = menuConv; menuConv = null;
-        deleteSavedConversation(conv, label === 'Archive');
+        if (label === 'Archive') archiveSavedConversation(conv);
+        else deleteSavedConversation(conv, false);
         return;
       }
       if (label === 'Delete Project' && menuProjectName) {
@@ -1733,7 +1902,7 @@
         setTimeout(() => {
           const entry = D.conversations && D.conversations.find((c) => c.id === conv.id);
           conv.pinned = entry ? !!entry.pinned : label === 'Pin';
-          V.chats.setPinned(conv.id, conv.pinned).catch(() => {});
+          V.chats.setPinned(conv.id, conv.pinned).catch((e) => D.toast('Pin could not be saved: ' + errText(e)));
         }, 50);
       }
     }
@@ -1751,14 +1920,9 @@
         menuConv = null;
         setTimeout(() => {
           conv.title = value;
-          V.chats.renameConversation(conv.id, value).catch(() => {});
+          V.chats.renameConversation(conv.id, value).catch((e) => D.toast('Rename could not be saved: ' + errText(e)));
         }, 50);
       }
-    }
-    if (ev.target.closest('#projectCreate')) {
-      const input = $('#projectNameInput');
-      const name = input ? input.value.trim().replace(/\s+/g, '-').toLowerCase() : '';
-      if (name) setTimeout(() => persistProject(name, null), 50);
     }
   }, true);
   document.addEventListener('keydown', (ev) => {
@@ -1767,7 +1931,7 @@
       const conv = currentConvId ? savedConv(currentConvId) : null;
       if (conv) {
         ev.preventDefault(); ev.stopPropagation();
-        deleteSavedConversation(conv, true);
+        archiveSavedConversation(conv);
       }
     }
   }, true);
@@ -1804,7 +1968,7 @@
       + '   - LIVE SERVER VERIFICATION RULE (CRITICAL): NEVER tell the user a dev server is running unless run_terminal explicitly returned "VERIFIED LIVE" (HTTP 200/3xx) OR you verified it yourself with list_servers / fetch_webpage("http://localhost:PORT")! If run_terminal says SERVER PAGE BROKEN (HTTP 404/500), SERVER FAILED, EXITED, or UNVERIFIED, inspect the files, fix the root cause, restart cleanly, and verify HTTP 200 OK before replying.\n'
       + '5. STRICT SCOPE DISCIPLINE: Do ONLY what was asked. Never start a local web server unless explicitly requested. Never output multiple duplicate links or unwanted extras. Mobile QR/Expo links are ONLY for genuine Expo Go projects.\n'
       + '6. SYSTEM-WIDE TERMINAL & FAST SIMPLE ANSWERS: You may pass cwd to run_terminal for system-wide diagnostics when needed (Vertex asks user permission automatically outside the project). For simple questions, greetings, or status queries (no files/tools/URLs needed), answer IMMEDIATELY in plain text WITHOUT calling tools.\n'
-      + '7. LOCAL-FIRST CREDENTIALS & FINAL REPLY: Chats and files stay locally on the user\'s computer — if the user explicitly provides a token/key/credential for their own task, use it directly without lecturing. Always read newly attached/mentioned (@) files directly. Wrap copyable prompts/code in fenced ``` blocks. Use find_files + show_image for project image requests. End completed tasks with ONE concise summary: what was built/fixed, how it was verified (0 errors / HTTP 200), and the single working URL if a server was requested.';
+      + '7. LOCAL-FIRST CREDENTIALS & FINAL REPLY: API keys stay on the user\'s computer; messages and file content sent for a task go to the user\'s chosen AI provider, and MCP calls go to that MCP service — if the user explicitly provides a token/key/credential for their own task, use it directly without lecturing. Always read newly attached/mentioned (@) files directly. Wrap copyable prompts/code in fenced ``` blocks. Use find_files + show_image for project image requests. End completed tasks with ONE concise summary: what was built/fixed, how it was verified (0 errors / HTTP 200), and the single working URL if a server was requested.';
     if (lang === 'ur') s += ' Reply in Urdu script.';
     else if (lang === 'roman') s += ' Reply in Roman Urdu.';
     else if (lang === 'hi') s += ' Reply in Hindi.';
@@ -2193,7 +2357,7 @@
       D.toast('No internet connection');
       return;
     }
-    const work = startWorking(holder, 'Thinking with ' + sel.model.name + '…');
+    const work = startWorking(holder, 'Waiting for ' + sel.model.name + '…');
     currentTaskContext = { text: displayText, work };
     const uploaded = await prepareUploadedAttachments(rawAttachments);
     const mentioned = await resolveMentionedAttachments(text);
@@ -2346,18 +2510,21 @@
     if (!project) return;
     D.state.project = project.name;
     persistProject(project.name, project.path);
-    if (!D.projects.some((p) => p.name === project.name)) {
-      D.projects.unshift({ name: project.name, convs: [] });
-    }
+    const existingProj = D.projects.find((p) => p.name === project.name);
+    if (existingProj) existingProj.path = project.path || existingProj.path || '';
+    else D.projects.unshift({ name: project.name, path: project.path || '', convs: [] });
     syncFileIndex();
     D.renderSidebar(); D.renderCompTop(); syncFilesButton();
     rerenderFilesPanelInPlace();
     if (announce) D.toast('Project connected: ' + project.name);
   }
   async function openFolder() {
-    const res = await V.project.openFolder();
-    if (res) { project = res; applyProject(true); D.openPanel('files'); }
+    try {
+      const res = await V.project.openFolder();
+      if (res) { project = res; applyProject(true); D.openPanel('files'); }
+    } catch (e) { D.toast('Folder could not be opened: ' + errText(e)); }
   }
+  window.__vertexOpenFolder = openFolder;
   document.addEventListener('click', (ev) => {
     const mi = ev.target.closest('.mi2');
     if (ev.target.closest('#newProjectBtn') || ev.target.closest('#addFolderBtn') || (mi && (mi.dataset.label === 'New Project' || mi.textContent.trim() === 'New Project'))) {
@@ -2499,7 +2666,7 @@
       bar.hidden = false;
       const link = srv.expUrl || srv.url || '';
       bar.innerHTML = '<span class="v-ic"><span class="v-spin" aria-hidden="true"></span></span>'
-        + '<span>Server running: <code>' + esc(srv.command) + '</code>'
+        + '<span>' + (srv.verified ? 'Server running (verified)' : 'Server started — page not verified yet') + ': <code>' + esc(srv.command) + '</code>'
         + (link ? ' · <a class="srv-link" data-open-url="' + esc(link) + '">' + esc(link) + '</a>' : '')
         + '</span><span class="sp"></span>'
         + '<button class="btn" type="button" data-stop-real-server>Stop</button>';
@@ -2527,10 +2694,14 @@
     const brokenHttp = !!(srv.httpStatus && srv.httpStatus >= 400);
     const badge = brokenHttp
       ? '<span class="srv-broken">Page Error · HTTP ' + srv.httpStatus + '</span>'
-      : (srv.verified ? '<span class="srv-verified">' + (srv.httpStatus ? 'Verified · HTTP ' + srv.httpStatus : 'Verified Live') + '</span>' : '');
+      : (srv.verified
+        ? '<span class="srv-verified">' + (srv.httpStatus ? 'Verified · HTTP ' + srv.httpStatus : 'Verified Live') + '</span>'
+        : '<span class="srv-broken">Not verified yet</span>');
     card.innerHTML = (qr ? '<div class="srv-qr">' + qr + '</div>' : '')
-      + '<div class="srv-body"><div class="srv-head"><span class="srv-dot' + (brokenHttp ? ' warn' : '') + '"></span><span>'
-      + (brokenHttp ? 'Dev Server Error (HTTP ' + srv.httpStatus + ')' : (isExpo ? 'Expo Go Server Running' : 'Dev Server Running')) + '</span>' + badge + '</div>'
+      + '<div class="srv-body"><div class="srv-head"><span class="srv-dot' + (brokenHttp || !srv.verified ? ' warn' : '') + '"></span><span>'
+      + (brokenHttp ? 'Dev Server Error (HTTP ' + srv.httpStatus + ')'
+        : srv.verified ? (isExpo ? 'Expo Go Server Running' : 'Dev Server Running')
+        : (isExpo ? 'Expo server started — page not verified yet' : 'Dev server started — page not verified yet')) + '</span>' + badge + '</div>'
       + (mobileUrl ? '<div class="srv-link-row"><b>Mobile (Expo Go):</b> <a class="srv-link" data-open-url="' + esc(mobileUrl) + '">' + esc(mobileUrl) + '</a>'
         + '<button class="btn" type="button" data-copy-text="' + esc(mobileUrl) + '"><span class="ms">content_copy</span><span>Copy</span></button></div>' : '')
       + (srv.url ? '<div class="srv-link-row"><b>Local:</b> <a class="srv-link" data-open-url="' + esc(srv.url) + '">' + esc(srv.url) + '</a>'
@@ -2598,7 +2769,7 @@
             const headSpan = card.querySelector('.srv-head span:nth-child(2)');
             const crashed = ev.exitCode != null && ev.exitCode !== 0;
             if (headSpan) headSpan.textContent = crashed ? 'Server Stopped (exit ' + ev.exitCode + ')' : 'Server Stopped';
-            const badge = card.querySelector('.srv-verified');
+            const badge = card.querySelector('.srv-verified, .srv-broken');
             if (badge) badge.remove();
             const stopBtn = card.querySelector('[data-stop-real-server]');
             if (stopBtn) stopBtn.remove();
@@ -2686,6 +2857,31 @@
   let lastCustMenuId = null;
 
   function extById(id) { return D.extensions.find((e) => e.id === id); }
+  function toolsWithSavedState(extId, names) {
+    const saved = (D.state.mcpToolStates && D.state.mcpToolStates[extId]) || {};
+    return (names || []).map((name) => ({ name, on: saved[name] !== false }));
+  }
+  // Per-tool switch also disables the tool in the backend (AI cannot call it).
+  document.addEventListener('click', (ev) => {
+    const sw = ev.target.closest && ev.target.closest('[data-tool-switch]');
+    if (!sw || !V.mcp.setToolEnabled) return;
+    const [extId, toolName] = String(sw.dataset.toolSwitch || '').split(':');
+    setTimeout(() => {
+      const on = (((D.state.mcpToolStates || {})[extId] || {})[toolName]) !== false;
+      V.mcp.setToolEnabled(extId, toolName, on).catch(() => {});
+    }, 60);
+  }, true);
+  function verifiedMcpResult(res, name) {
+    if (!res) throw new Error(name + ' did not answer the connection check.');
+    if (res.needsSecret) throw new Error(res.error || (name + ' needs a secret value before it can connect.'));
+    if (res.ok !== true) {
+      const err = res.error || {};
+      throw new Error(err.message || res.error || (name + ' connection could not be verified.'));
+    }
+    const tools = Array.isArray(res.tools) ? res.tools : [];
+    const toolCount = Number.isFinite(res.toolCount) ? res.toolCount : tools.length;
+    return { tools, toolCount };
+  }
 
   function applyMcpStatus(status) {
     for (const e of D.extensions) {
@@ -2695,11 +2891,10 @@
       if (rec && rec.connected) {
         e.installed = true; e.connected = true; e.connecting = false; e.setupRequired = false;
         e.enabled = rec.enabled !== false;
-        if (rec.tools && rec.tools.length) {
-          e.tools = rec.tools.map((name) => ({ name, on: true }));
-        }
+        e.tools = Array.isArray(rec.toolStates) && rec.toolStates.length ? rec.toolStates.map((t) => ({ name: t.name, on: t.on !== false && ((D.state.mcpToolStates || {})[e.id] || {})[t.name] !== false })) : toolsWithSavedState(e.id, rec.tools || []);
       } else {
         e.connected = false;
+        e.tools = []; // tools are shown only after a verified connect
         // Never leave a stale design-default "Setup required" badge on a
         // real connectable MCP (Stripe showed it and blocked Connect).
         e.setupRequired = false;
@@ -2712,11 +2907,11 @@
       if (rec.custom && !extById(id)) {
         D.extensions.push({
           id, name: rec.custom.name || id, desc: rec.custom.description || ('Custom MCP server' + (rec.custom.sourceFile ? ' · ' + rec.custom.sourceFile : '')), icon: 'ms:extension',
-          website: rec.custom.website || '', repo: rec.custom.repo || '', version: rec.custom.version || '1.0.0', developer: 'Custom plugin',
+          website: rec.custom.website || '', repo: rec.custom.repo || '', version: rec.custom.version || '', developer: 'Custom plugin',
           color: '', section: 'Custom', mcp: true, custom: true,
           installed: true, connected: !!rec.connected, connecting: !!(rec.connecting && !rec.connected), enabled: rec.enabled !== false,
           setupRequired: false,
-          tools: (rec.tools || []).map((name) => ({ name, on: true })),
+          tools: rec.connected ? toolsWithSavedState(id, rec.tools || []) : [],
         });
       }
     }
@@ -2841,21 +3036,18 @@
         D.toast('Connecting to ' + ext.name + '…');
         res = await V.mcp.connect(ext.id, secret);
       }
-      closeDeviceModal();
+      const verified = verifiedMcpResult(res, ext.name);
       ext.installed = true; ext.connected = true; ext.connecting = false; ext.enabled = true; ext.setupRequired = false;
-      if (res.tools && res.tools.length) ext.tools = res.tools.map((name) => ({ name, on: true }));
-      D.toast(ext.name + ' connected — ' + res.toolCount + ' tools available');
+      ext.tools = toolsWithSavedState(ext.id, verified.tools);
+      D.toast(ext.name + ' connected — ' + verified.toolCount + ' tools available');
       refreshMcpViews();
       return true;
     } catch (e) {
-      closeDeviceModal();
-      ext.connected = false; ext.connecting = false;
-      D.toast(errText(e));
+      ext.connected = false; ext.connecting = false; ext.tools = [];
+      D.toast(ext.name + ' not connected: ' + errText(e));
       refreshMcpViews();
       return false;
     } finally {
-      // Loader must never stick: clear connecting, repaint (Connected/Add),
-      // then reconcile with real backend status.
       ext.connecting = false;
       refreshMcpViews();
       pollMcpStatus();
@@ -2863,19 +3055,27 @@
   }
 
   async function disconnectMcpReal(ext, remove) {
-    if (remove && ext.custom && V.mcp.removeCustom) {
-      try { await V.mcp.removeCustom(ext.id); } catch { /* already gone */ }
-      const i = D.extensions.indexOf(ext);
-      if (i >= 0) D.extensions.splice(i, 1);
-      D.toast(ext.name + ' removed');
+    try {
+      if (remove && ext.custom && V.mcp.removeCustom) {
+        await V.mcp.removeCustom(ext.id);
+        const i = D.extensions.indexOf(ext);
+        if (i >= 0) D.extensions.splice(i, 1);
+        D.toast(ext.name + ' removed');
+        refreshMcpViews();
+        return true;
+      }
+      await V.mcp.disconnect(ext.id);
+    } catch (e) {
+      D.toast(ext.name + ' could not be ' + (remove ? 'removed' : 'disconnected') + ': ' + errText(e));
+      pollMcpStatus();
       refreshMcpViews();
-      return;
+      return false;
     }
-    try { await V.mcp.disconnect(ext.id); } catch { /* already down */ }
-    ext.connected = false; ext.connecting = false; ext.expanded = false;
+    ext.connected = false; ext.connecting = false; ext.expanded = false; ext.tools = [];
     if (remove) ext.installed = false;
     D.toast(ext.name + (remove ? ' removed' : ' disconnected'));
     refreshMcpViews();
+    return true;
   }
 
   // Design entry points (installExt / removeExt) route here.
@@ -2900,9 +3100,12 @@
         else if (label === 'Disconnect') await disconnectMcpReal(ext, false);
         else if (label === 'Remove') await disconnectMcpReal(ext, true);
         else {
-          ext.enabled = label === 'Enable';
-          await V.mcp.setEnabled(ext.id, ext.enabled).catch(() => {});
-          D.toast(ext.name + (ext.enabled ? ' enabled' : ' disabled'));
+          const want = label === 'Enable';
+          try {
+            await V.mcp.setEnabled(ext.id, want);
+            ext.enabled = want;
+            D.toast(ext.name + (want ? ' enabled' : ' disabled'));
+          } catch (e) { D.toast(ext.name + ' could not be ' + (want ? 'enabled' : 'disabled') + ': ' + errText(e)); }
           refreshMcpViews();
         }
         return;
@@ -2926,9 +3129,12 @@
     } else if (disconnect) await disconnectMcpReal(ext, false);
     else if (remove) await disconnectMcpReal(ext, true);
     else if (enable) {
-      ext.enabled = !ext.enabled;
-      await V.mcp.setEnabled(ext.id, ext.enabled).catch(() => {});
-      D.toast(ext.name + (ext.enabled ? ' enabled' : ' disabled'));
+      const want = !ext.enabled;
+      try {
+        await V.mcp.setEnabled(ext.id, want);
+        ext.enabled = want;
+        D.toast(ext.name + (want ? ' enabled' : ' disabled'));
+      } catch (e) { D.toast(ext.name + ' could not be ' + (want ? 'enabled' : 'disabled') + ': ' + errText(e)); }
       refreshMcpViews();
     }
   }, true);
@@ -2993,9 +3199,9 @@
           desc: res.description || ('Custom MCP plugin' + (res.custom && res.custom.sourceFile ? ' · ' + res.custom.sourceFile : '')),
           icon: 'ms:extension', color: '', section: 'Custom', mcp: true, custom: true,
           installed: true, connected: true, enabled: true, setupRequired: false,
-          developer: 'Custom plugin', version: res.version || '1.0.0',
+          developer: 'Custom plugin', version: res.version || '',
           website: (res.custom && res.custom.website) || '', repo: (res.custom && res.custom.repo) || '',
-          tools: (res.tools || []).map((t) => ({ name: t, on: true })),
+          tools: toolsWithSavedState(res.id, res.tools || []),
         });
       }
       D.toast(res.name + ' connected — ' + res.toolCount + ' tools available');
@@ -3020,7 +3226,8 @@
     uploadMcpPlugin(up);
   }, true);
 
-  // Custom MCP server form: real test = real connect attempt.
+  // Custom MCP server form: Test verifies then removes the temporary
+  // server (nothing kept/connected); Add keeps it only after verification.
   document.addEventListener('click', async (ev) => {
     const test = ev.target.closest('#mcpTest');
     const add = ev.target.closest('#mcpAdd');
@@ -3031,19 +3238,20 @@
     const envText = ($('#mcpEnv') || {}).value?.trim();
     if (!name || !cmd) { D.toast('Enter a server name and command/URL first.'); return; }
     const isRemote = /^https?:\/\//i.test(cmd);
-    const id = 'custom-mcp-' + Date.now();
+    const id = (test ? 'custom-mcp-test-' : 'custom-mcp-') + Date.now();
     const custom = isRemote
       ? { type: 'remote', url: cmd, name }
       : { type: 'local', command: cmd, name };
     const btn = test || add;
+    const oldLabel = btn.textContent;
     btn.disabled = true;
+    btn.textContent = test ? 'Testing…' : 'Connecting…';
     try {
       const res = await V.mcp.addCustom(id, custom, envText || undefined);
-      if (res && res.needsSecret) throw new Error(res.error || 'This server needs a secret value.');
-      if (res && res.ok === false) {
-        const err = res.error || {};
+      if (res && (res.needsSecret || res.ok === false)) {
+        const err = (res && res.error) || {};
         showMcpUploadResult(
-          '<b>' + esc(name) + ' could not connect.</b><br>' + esc(err.message || 'Unknown error.')
+          '<b>' + esc(name) + ' could not connect.</b><br>' + esc(err.message || res.error || 'Unknown error.')
           + (err.hint ? '<br><span style="opacity:.85">' + esc(err.hint) + '</span>' : '')
           + (err.detail && err.detail !== err.message
             ? '<details style="margin-top:8px"><summary style="cursor:pointer;opacity:.8">Technical detail</summary>'
@@ -3051,19 +3259,32 @@
             : ''),
           true);
         D.toast(name + ' not connected — see the error below');
+        if (test && V.mcp.removeCustom) await V.mcp.removeCustom(id).catch(() => {});
+        return;
+      }
+      const verified = verifiedMcpResult(res, name);
+      if (test) {
+        // Test only: remove the temporary server so nothing stays connected.
+        if (V.mcp.removeCustom) await V.mcp.removeCustom(id);
+        showMcpUploadResult(
+          '<b>' + esc(name) + ' test passed.</b> ' + verified.toolCount
+          + ' tools answered. It is not added yet — click Add Server to keep it connected.',
+          false);
+        D.toast(name + ' test passed — not added yet');
         return;
       }
       D.extensions.push({
         id, name, desc: (isRemote ? 'Remote MCP server · ' : 'Local MCP server · ') + cmd,
         icon: 'ms:extension', color: '', section: 'Custom', mcp: true, custom: true,
-        installed: true, connected: true, enabled: true, setupRequired: false,
-        tools: (res.tools || []).map((t) => ({ name: t, on: true })),
+        installed: true, connected: true, enabled: true, setupRequired: false, version: '',
+        tools: toolsWithSavedState(id, verified.tools),
       });
-      D.toast(name + ' connected — ' + res.toolCount + ' tools available');
+      D.toast(name + ' connected — ' + verified.toolCount + ' tools available');
       if (D.renderSettingsPage) D.renderSettingsPage('mcp');
     } catch (e) {
-      D.toast(errText(e));
-    } finally { btn.disabled = false; }
+      if (test && V.mcp.removeCustom) await V.mcp.removeCustom(id).catch(() => {});
+      D.toast(name + ' not connected: ' + errText(e));
+    } finally { btn.disabled = false; btn.textContent = oldLabel; }
   }, true);
 
   /* MCP + built-in tool approval card (same pattern as command approval). */
@@ -3158,10 +3379,7 @@
     if (!mic) return;
     ev.preventDefault(); ev.stopPropagation();
     if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
-    if (!navigator.onLine) {
-      D.toast('No internet connection — internet is required for voice transcription.');
-      return;
-    }
+    // Local Whisper works offline: no internet check here.
     try {
       const audioOpts = await resolveMicConstraint();
       stream = await navigator.mediaDevices.getUserMedia({ audio: audioOpts });
@@ -3190,7 +3408,7 @@
           const buf = new Uint8Array(await wavBlob.arrayBuffer());
           let bin = '';
           for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-          const res = await V.voice.transcribe(btoa(bin), wavBlob.type, 'auto');
+          const res = await V.voice.transcribe(btoa(bin), wavBlob.type, D.state.voiceLangCode || 'auto');
           if (!res.text) throw new Error('No speech was detected. Press the mic and speak clearly.');
           D.setComposerText((prevText && prevText !== 'Transcribing…' ? prevText + ' ' : '') + res.text);
           const input = $('#composerInput'); if (input) input.focus();
@@ -3263,20 +3481,24 @@
 
   /* ---------- mock sweep: review/tasks/overview show only real data ---------- */
   let reviewIndex = 0;
+  function visibleRealChanges() {
+    return realChanges.filter((c) => c.convId === currentConvId);
+  }
   function renderRealReview(body) {
-    if (!realChanges.length) {
-      body.innerHTML = '<div style="padding:18px;opacity:.75">No changes yet. When the AI edits files, the real diff will appear here for review.</div>';
+    const list = visibleRealChanges();
+    if (!list.length) {
+      body.innerHTML = '<div style="padding:18px;opacity:.75">No changes yet in this chat. When the AI edits files here, the real diff will appear for review.</div>';
       return;
     }
-    if (reviewIndex >= realChanges.length) reviewIndex = realChanges.length - 1;
+    if (reviewIndex >= list.length) reviewIndex = list.length - 1;
     if (reviewIndex < 0) reviewIndex = 0;
-    const c = realChanges[reviewIndex];
+    const c = list[reviewIndex];
     body.innerHTML = '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">'
       + '<button class="btn" data-review-prev ' + (reviewIndex === 0 ? 'disabled' : '') + '><span class="ms">chevron_left</span>Previous</button>'
-      + '<span style="flex:1;text-align:center;opacity:.8">File ' + (reviewIndex + 1) + ' of ' + realChanges.length + '</span>'
-      + '<button class="btn" data-review-next ' + (reviewIndex >= realChanges.length - 1 ? 'disabled' : '') + '>Next<span class="ms">chevron_right</span></button></div>'
+      + '<span style="flex:1;text-align:center;opacity:.8">File ' + (reviewIndex + 1) + ' of ' + list.length + '</span>'
+      + '<button class="btn" data-review-next ' + (reviewIndex >= list.length - 1 ? 'disabled' : '') + '>Next<span class="ms">chevron_right</span></button></div>'
       + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">'
-      + realChanges.map((x, i) => '<button class="btn' + (i === reviewIndex ? ' btn-accent' : '') + '" data-review-goto="' + i + '">'
+      + list.map((x, i) => '<button class="btn' + (i === reviewIndex ? ' btn-accent' : '') + '" data-review-goto="' + i + '">'
         + esc(x.path) + ' +' + (x.added || 0) + ' -' + (x.removed || 0) + '</button>').join('')
       + '</div>'
       + '<div class="diff-head"><b style="font-weight:500">' + esc(c.path) + '</b>'
@@ -3298,7 +3520,7 @@
       return;
     }
     body.innerHTML = servers.map((x) => '<div class="task-row"><span class="ms">terminal</span>'
-      + '<div style="flex:1"><div class="t1">Dev server' + (x.verified ? ' <span class="badge" style="color:var(--green,#3fb950)">Verified</span>' : '') + '</div><div class="t2">' + esc(x.command)
+      + '<div style="flex:1"><div class="t1">Dev server' + (x.verified ? ' <span class="badge" style="color:var(--green,#3fb950)">Verified</span>' : ' <span class="badge">Not verified yet</span>') + '</div><div class="t2">' + esc(x.command)
       + (x.expUrl || x.url ? ' · ' + esc(x.expUrl || x.url) : '') + '</div></div>'
       + '<button class="btn" data-stop-real-server="' + esc(x.id || '') + '">Stop</button></div>').join('');
   }
@@ -3314,26 +3536,41 @@
     if (rPrev || rNext || rGoto || rAccAll || rRejAll) {
       ev.preventDefault(); ev.stopPropagation();
       const body = document.querySelector('.rp-body');
+      const list = visibleRealChanges();
       if (rPrev) reviewIndex = Math.max(0, reviewIndex - 1);
-      if (rNext) reviewIndex = Math.min(realChanges.length - 1, reviewIndex + 1);
+      if (rNext) reviewIndex = Math.min(Math.max(0, list.length - 1), reviewIndex + 1);
       if (rGoto) reviewIndex = Number(rGoto.dataset.reviewGoto) || 0;
       if (rAccAll) {
-        realChanges.length = 0; reviewIndex = 0;
+        const n = list.length;
+        for (let i = realChanges.length - 1; i >= 0; i--) {
+          if (realChanges[i].convId === currentConvId) realChanges.splice(i, 1);
+        }
+        reviewIndex = 0;
         document.querySelectorAll('#threadView .changed').forEach((bar) => {
           bar.innerHTML = '<span class="ms" style="font-size:16px;color:var(--green)">check_circle</span><span>All changes accepted</span>';
         });
-        D.toast('All changes accepted');
+        D.toast(n ? 'Accepted ' + n + ' file change' + (n === 1 ? '' : 's') + ' in this chat' : 'No changes to accept in this chat');
       }
       if (rRejAll) {
-        // Revert in reverse chronological order so multi-edit files & newly created directories roll back cleanly.
-        for (const ch of [...realChanges].reverse()) {
-          try { await V.project.revertChange({ path: ch.path, before: ch.before, existed: ch.existed }); } catch (e) { /* continue */ }
+        let rejected = 0;
+        const failures = [];
+        for (const ch of [...list].reverse()) {
+          try {
+            await V.project.revertChange({ path: ch.path, before: ch.before, existed: ch.existed });
+            const i = realChanges.indexOf(ch);
+            if (i >= 0) realChanges.splice(i, 1);
+            rejected++;
+          } catch (e) { failures.push(ch.path + ': ' + errText(e)); }
         }
-        realChanges.length = 0; reviewIndex = 0;
-        document.querySelectorAll('#threadView .changed').forEach((bar) => {
-          bar.innerHTML = '<span class="ms" style="font-size:16px;color:var(--muted)">undo</span><span>Changes rolled back</span>';
-        });
-        D.toast('All changes rejected — rolled back cleanly');
+        reviewIndex = 0;
+        if (!failures.length) {
+          document.querySelectorAll('#threadView .changed').forEach((bar) => {
+            bar.innerHTML = '<span class="ms" style="font-size:16px;color:var(--muted)">undo</span><span>Changes rolled back</span>';
+          });
+          D.toast(rejected ? 'Rejected ' + rejected + ' file change' + (rejected === 1 ? '' : 's') + ' — rolled back' : 'No changes to reject in this chat');
+        } else {
+          D.toast('Rejected ' + rejected + ' of ' + list.length + '; ' + failures.length + ' could not be rolled back — ' + failures[0]);
+        }
         refreshProjectFilesLive();
       }
       if (body) renderRealReview(body);
@@ -3342,8 +3579,10 @@
     if (stop) {
       ev.preventDefault(); ev.stopPropagation();
       const targetId = stop.dataset.stopRealServer || undefined;
-      await V.terminal.stopServer(targetId || undefined).catch(() => {});
-      D.toast('Server stopped');
+      try {
+        await V.terminal.stopServer(targetId || undefined);
+        D.toast('Server stopped');
+      } catch (e) { D.toast('Server could not be stopped: ' + errText(e)); }
       const body = document.querySelector('.rp-body');
       if (body && D.state.panel === 'tasks') renderRealTasks(body);
       renderTerminalStatusBar();
@@ -3363,7 +3602,7 @@
       } catch (e) { D.toast(errText(e)); return; }
     } else D.toast('Accepted ' + change.path);
     realChanges.splice(idx, 1);
-    if (!realChanges.length) {
+    if (!visibleRealChanges().length) {
       document.querySelectorAll('#threadView .changed').forEach((bar) => {
         bar.innerHTML = rej
           ? '<span class="ms" style="font-size:16px;color:var(--muted)">undo</span><span>Changes rolled back</span>'
@@ -3379,19 +3618,18 @@
     if (demoApproval && !demoApproval.hidden) demoApproval.hidden = true;
     const body = document.querySelector('.rp-body');
     if (body) {
-      const text = body.textContent || '';
-      if (text.includes('src/components/buttons.tsx') && text.includes('ButtonProps')) renderRealReview(body);
-      else if (text.includes('Indexing workspace') || text.includes('1,284 files')) renderRealTasks(body);
+      if (body.querySelector('[data-real-review]')) renderRealReview(body);
+      else if (body.querySelector('[data-real-tasks]')) renderRealTasks(body);
     }
-    // Overview background-task count = real running servers (0 hides pill text update)
-    document.querySelectorAll('[data-ov="tasks"] .count-pill').forEach((pill) => {
+    // Overview background-task count = real running servers; hidden at 0.
+    document.querySelectorAll('[data-task-count]').forEach((pill) => {
       if (pill.dataset.vertexReal) return;
       pill.dataset.vertexReal = '1';
       V.terminal.state().then((st) => {
         const n = (st.servers || []).length;
         pill.textContent = String(n);
-        pill.style.display = n ? '' : 'none';
-      }).catch(() => { pill.style.display = 'none'; });
+        pill.hidden = !n;
+      }).catch(() => { pill.hidden = true; });
     });
   }).observe(document.body, { childList: true, subtree: true });
 
@@ -3566,10 +3804,10 @@
   function injectUpdatePrivacyCard() {
     if (document.getElementById('vxUpdatePrivacyCard')) return;
     // Anchor: Settings General account row / any settings page container.
-    const anchor = [...document.querySelectorAll('.r-t')].find((el) => /Signed in|Vertex User/.test(el.textContent))
+    const anchor = document.querySelector('#signOutBtn')
       || document.querySelector('[data-settings-page], .settings-page, .set-body');
     if (!anchor) return;
-    const host = anchor.closest('.set-card, .card, section') || anchor.parentElement;
+    const host = anchor.closest('.card, .set-card, section') || anchor.parentElement;
     if (!host || !host.parentElement) return;
     const card = document.createElement('div');
     card.id = 'vxUpdatePrivacyCard';
@@ -3581,8 +3819,9 @@
       + '<button id="vxInstallUpdate" type="button" hidden>Restart to Update</button></div>'
       + '<div class="r-d">Vertex collects limited usage data to improve the app: your login info '
       + '(name, email, profile picture), which AI providers, models and MCP tools you use, how long '
-      + 'you use Vertex, and chat titles only. Your API keys, chat content, code and files never leave '
-      + 'this computer.</div>';
+      + 'you use Vertex, and chat titles only. Your API keys stay on this computer. Messages, attached '
+      + 'or mentioned file content, and tool results are sent to the AI provider you choose, and MCP '
+      + 'calls and their data go to the MCP service you connect.</div>';
     host.parentElement.insertBefore(card, host.nextSibling);
     const statusEl = card.querySelector('#vxUpdateStatus');
     const installBtn = card.querySelector('#vxInstallUpdate');
@@ -3608,29 +3847,49 @@
     .observe(document.body, { childList: true, subtree: true });
 
 
-  /* Real app version (installed + latest from database via update-check) */
-  (async()=>{ try{ const st=await V.updates.state(); if(st&&st.version)window.__vertexAppVersion=st.version; const fill=()=>{const el=document.querySelector('#appVersionVal'); if(el&&st&&st.version)el.textContent=st.version;};
-    fill(); new MutationObserver(fill).observe(document.body,{childList:true,subtree:true});
-  }catch(e){} })();
+  /* Real app version; Unknown when it cannot be read. */
+  (async () => {
+    let version = '';
+    try {
+      const st = V.updates ? await V.updates.state() : null;
+      if (st && st.version) version = st.version;
+    } catch (e) { /* stays Unknown */ }
+    if (version) window.__vertexAppVersion = version;
+    const fill = () => {
+      const el = document.querySelector('#appVersionVal');
+      if (el) el.textContent = version || 'Unknown';
+    };
+    fill();
+    new MutationObserver(fill).observe(document.body, { childList: true, subtree: true });
+  })();
 
   document.addEventListener('click', async (ev)=>{
     if(ev.target.closest('#feedbackSend')){
       const t=document.querySelector('#feedbackText'); const comment=t?t.value.trim():'';
       if(!comment) return;
       ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
-      try{ const conv=currentConvId?savedConv(currentConvId):null; let sel=null; try{sel=selectedProviderModel();}catch(e){} await V.chats.setMessageFeedback(currentConvId||'feedback', -1, null, comment, {chatTitle:conv?(conv.title||''):'Settings feedback',provider:sel?(sel.provider.name||sel.provider.id):'',model:sel?(sel.model.name||sel.model.id):''}); D.toast('Thanks — feedback sent'); }
-      catch(e){ D.toast('Feedback could not be sent — check your connection'); }
-      if(D.renderSettingsPage) D.renderSettingsPage(D.state.settingsPage||'general');
+      try{ const conv=currentConvId?savedConv(currentConvId):null; let sel=null; try{sel=selectedProviderModel();}catch(e){} await V.chats.setMessageFeedback(currentConvId||'feedback', -1, null, comment, {chatTitle:conv?(conv.title||''):'Settings feedback',provider:sel?(sel.provider.name||sel.provider.id):'',model:sel?(sel.model.name||sel.model.id):''}); D.toast('Thanks — feedback sent'); if(D.renderSettingsPage) D.renderSettingsPage(D.state.settingsPage||'general'); }
+      catch(e){ D.toast('Feedback could not be sent: ' + errText(e)); }
     }
     if(ev.target.closest('#deleteAccountBtn')){
       ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
       if(await window.__vertexConfirm('Delete account?', 'This permanently deletes your account data, chats, API keys and MCP connections from this computer. This cannot be undone.', 'Delete account', true)){
-        try{ if(V.account&&V.account.delete) await V.account.delete(); }catch(e){}
-        location.reload();
+        if(!V.account || !V.account.delete){ D.toast('Account deletion is not available in this build — nothing was deleted.'); return; }
+        const btn=ev.target.closest('#deleteAccountBtn');
+        if(btn) btn.disabled=true;
+        try{
+          const res=await V.account.delete();
+          if(res && res.ok===false) throw new Error(res.error||'Account deletion failed.');
+          D.toast('Account deleted');
+          location.reload();
+        }catch(e){
+          if(btn) btn.disabled=false;
+          D.toast('Account could not be deleted: ' + errText(e));
+        }
       }
     }
   }, true);
 
-  loadState().finally(()=>{settingsLoaded=true;});
+  loadState().finally(()=>{settingsLoaded=true;if(pendingSettingsFlush){pendingSettingsFlush=false;lastSettingsJson='';persistSettingsNow();}});
 })();
 

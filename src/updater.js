@@ -87,7 +87,7 @@ function installDownloaded(app) {
       return true;
     }
     // NSIS silent install; runAfterFinish relaunches Vertex.
-    const child = spawn(downloadedInstaller, ['/S'], { detached: true, stdio: 'ignore' });
+    const child = spawn(downloadedInstaller, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' });
     child.unref();
     setState({ status: 'installing' });
     setTimeout(() => app.quit(), 500);
@@ -103,6 +103,17 @@ async function checkBackendUpdate(app, dialog, manual) {
   if (!info) {
     if (manual) setState({ status: 'error', error: 'Update server not reachable (backend not configured or offline).' });
     return { ok: false, reason: 'no-backend' };
+  }
+  // A failed check (DB down / HTTP error) is NOT "up to date".
+  if (info.ok === false || info.db === false || info.updateAvailable === null) {
+    const error = info.error || 'Update check failed (update server unavailable).';
+    if (manual) setState({ status: 'error', error });
+    return { ok: false, reason: 'update-check-failed', error, status: info.status || null };
+  }
+  if (info.updateAvailable && !info.downloadUrl) {
+    const error = 'An update was published without a download for this platform.';
+    if (manual) setState({ status: 'error', error });
+    return { ok: false, reason: 'no-download-url', error };
   }
   if (!info.updateAvailable) {
     setState({ status: 'up-to-date', version: app.getVersion(), error: null, progress: 0, receivedBytes: 0, totalBytes: 0 });

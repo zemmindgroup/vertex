@@ -272,7 +272,53 @@ async function callJson(fetchImpl, req, timeoutMs = 60000, signal) {
 
 async function fetchModels(provider, key, fetchImpl = fetch) {
   const json = await callJson(fetchImpl, modelsRequest(provider, key), 30000);
-  return parseModels(provider, json);
+  const models = parseModels(provider, json);
+  if (!models.length) {
+    // A 200 with zero usable models is NOT a successful connection:
+    // the key/endpoint gave Vertex nothing it can actually call.
+    const err = new Error('The provider responded, but returned no usable models. Check the API key and base URL, then try again.');
+    err.code = 'NO_MODELS';
+    throw err;
+  }
+  return models;
+}
+
+/* Real validation for saveKey-style flows (main.js): a provider may
+   only be marked connected after this resolves. Throws on a bad key,
+   unreachable endpoint, or zero models — never returns ok:true for
+   an unvalidated/custom provider. */
+async function validateProvider(provider, key, fetchImpl = fetch) {
+  if (!provider || !baseUrl(provider)) {
+    const err = new Error('Enter a valid provider base URL first.');
+    err.code = 'NO_BASE_URL';
+    throw err;
+  }
+  if (provider.id !== 'ollama' && !key) {
+    const err = new Error('Paste an API key first.');
+    err.code = 'NO_KEY';
+    throw err;
+  }
+  const models = await fetchModels(provider, key, fetchImpl);
+  return { ok: true, validated: true, modelCount: models.length, models };
+}
+
+/* Fetch + persist atomically-honestly: on success the store records
+   the validated model list; on ANY failure stale models are cleared
+   and connected=false, so old models never survive a failed fetch. */
+async function fetchModelsAndStore(store, provider, key, fetchImpl = fetch) {
+  try {
+    const { models } = await validateProvider(provider, key, fetchImpl);
+    const prev = (store.getProviderRecord(provider.id) || {}).models || [];
+    const merged = models.map((m) => ({ ...m, on: prev.some((x) => x.id === m.id && x.on) }));
+    if (merged.length && !merged.some((m) => m.on)) merged[0].on = true;
+    if (store.markProviderValidated) store.markProviderValidated(provider.id, merged);
+    else store.saveProvider(provider.id, { models: merged, connected: true, lastError: '' });
+    return merged;
+  } catch (e) {
+    if (store.markProviderFetchFailed) store.markProviderFetchFailed(provider.id, e);
+    else store.saveProvider(provider.id, { models: [], connected: false, lastError: String((e && e.message) || e) });
+    throw e;
+  }
 }
 
 async function chat(provider, key, model, messages, fetchImpl = fetch, signal) {
@@ -289,6 +335,18 @@ async function chat(provider, key, model, messages, fetchImpl = fetch, signal) {
    Returns the model's final text after up to maxRounds tool rounds. */
 function supportsTools(provider) {
   return ['openai-compatible', 'gemini', 'claude'].includes(kind(provider));
+}
+
+/* Honest capability metadata: Cohere/Ollama chat in Vertex does not
+   send tool definitions, so MCP/built-in tools cannot run there. */
+function toolSupport(provider) {
+  const supported = supportsTools(provider);
+  return {
+    supported,
+    providerKind: kind(provider),
+    reason: supported ? '' :
+      `${provider && provider.id === 'cohere' ? 'Cohere' : provider && provider.id === 'ollama' ? 'Ollama' : 'This provider'} chat in Vertex does not support tool calling, so MCP and built-in tools were not sent to the model. Switch to a tool-capable provider/model to use tools.`,
+  };
 }
 
 
@@ -424,6 +482,19 @@ function sanitizeToolSchema(schema, root, depth = 0) {
 
 async function chatWithTools(provider, key, model, messages, tools, executeTool, fetchImpl = fetch, maxRounds = 8, signal, onThought, onPhase) {
   if (!tools || !tools.length || !supportsTools(provider)) {
+    if (tools && tools.length && !supportsTools(provider)) {
+      // Surface the limitation instead of silently pretending the
+      // model had tools. Callers can show phase.detail to the user.
+      const support = toolSupport(provider);
+      if (onPhase) {
+        try {
+          onPhase({
+            type: 'tools_unsupported', providerId: provider && provider.id,
+            toolCount: tools.length, toolsSupported: false, detail: support.reason,
+          });
+        } catch { /* ignore */ }
+      }
+    }
     return chat(provider, key, model, messages, fetchImpl, signal);
   }
   const emitPhase = (ev) => { if (onPhase) { try { onPhase(ev); } catch { /* ignore */ } } };
@@ -588,7 +659,14 @@ async function transcribeWithKey(providerId, key, audioBuffer, mimeType, languag
 }
 
 async function transcribeWithGemini(key, model, audioBase64, mimeType, language, fetchImpl = fetch) {
-  const useModel = model || 'gemini-2.5-flash';
+  // Only a model the user actually fetched + enabled may be used;
+  // never invent a hardcoded fallback model name.
+  const useModel = String(model || '').trim();
+  if (!useModel) {
+    const err = new Error('No enabled Gemini model is available for voice transcription. Fetch Gemini models in Settings and enable one, or add a Groq/OpenAI key.');
+    err.code = 'NO_ENABLED_MODEL';
+    throw err;
+  }
   const langRule = !language || language === 'auto'
     ? 'Automatically detect the exact language the speaker is speaking (English, Urdu, Hindi, Arabic, Punjabi, etc.) and transcribe verbatim in THAT SAME spoken language and natural script — NEVER translate into English or any other language. Keep English technical/code terms accurate as spoken (e.g. Expo Go, terminal, QR code, React, GitHub, MCP, API).'
     : language === 'ur-Latn'
@@ -630,6 +708,6 @@ async function transcribeWithGemini(key, model, audioBase64, mimeType, language,
 module.exports = {
   OPENAI_COMPATIBLE, WHISPER_ENDPOINTS, baseUrl, kind,
   modelsRequest, parseModels, chatRequest, parseChat,
-  fetchModels, chat, chatWithTools, supportsTools, transcribeWithKey, transcribeWithGemini,
+  fetchModels, validateProvider, fetchModelsAndStore, chat, chatWithTools, supportsTools, toolSupport, transcribeWithKey, transcribeWithGemini,
   sanitizeGeminiSchema, geminiParameters, sanitizeToolSchema,
 };

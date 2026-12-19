@@ -108,7 +108,9 @@ function probeServerLive(url, port, timeoutMs = 2000) {
           if (parsed.hostname === 'localhost' && (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND')) {
             const p = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80);
             const tcp = await probeTcpPort(p, '127.0.0.1', Math.min(timeoutMs, 1000));
-            if (tcp.reachable) return finish({ reachable: true, healthy: true, statusCode: null, url: parsed.href, note: 'Port open on 127.0.0.1' });
+            // An open TCP port is NOT HTTP health (could be any
+            // process, or a broken page). Reachable only.
+            if (tcp.reachable) return finish({ reachable: true, healthy: false, statusCode: null, url: parsed.href, error: 'Port open on 127.0.0.1 but HTTP not verified', note: 'Port open on 127.0.0.1' });
           }
           finish({ reachable: false, healthy: false, error: err.code || err.message || 'Connection refused' });
         });
@@ -116,7 +118,11 @@ function probeServerLive(url, port, timeoutMs = 2000) {
       }
     }
     if (port) {
-      probeTcpPort(port, '127.0.0.1', timeoutMs).then((r) => resolve({ ...r, healthy: !!r.reachable }));
+      // TCP connect alone never proves a healthy HTTP server.
+      probeTcpPort(port, '127.0.0.1', timeoutMs).then((r) => resolve({
+        ...r, healthy: false,
+        error: r.reachable ? 'TCP port open but HTTP not verified' : (r.error || 'Connection refused'),
+      }));
       return;
     }
     resolve({ reachable: false, healthy: false, error: 'No URL or port detected' });
@@ -414,8 +420,15 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
           siblingInSameCwd = true;
           continue;
         }
-        await stopServer(s.id);
-        stopped.push(s.command);
+        const stopRes = await stopServer(s.id);
+        if (stopRes.stopped && stopRes.stopped.length) stopped.push(s.command);
+        else {
+          return {
+            ok: false, ready: false, verified: false, alive: true,
+            output: `Previous server in this folder could not be stopped (process still running): ${s.command}. New server was not started.`,
+            cwd: runCwd, stoppedPrevious: stopped, failedToStopPrevious: [s.command],
+          };
+        }
       }
     }
     // When running a second Vite server on a different port in the same folder, pass --bypass-lock so Vite allows it.
@@ -537,9 +550,14 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
         if (alive && (info.url || info.port)) {
           const probe = await probeServerLive(info.url, info.port, 1500);
           if (probe.reachable) {
-            server.verified = true;
             server.httpStatus = probe.statusCode || null;
-            settle({ ok: true, ready: true });
+            server.verified = !!probe.healthy;
+            server.verifyError = probe.healthy ? null : (probe.error || 'HTTP not verified');
+            if (probe.statusCode && probe.statusCode >= 400) {
+              settle({ ok: false, ready: true, pageBroken: true });
+              return;
+            }
+            settle({ ok: !!probe.healthy, ready: true });
             return;
           }
           server.verifyError = probe.error || 'Port did not respond before timeout';
@@ -584,20 +602,65 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
     });
   }
 
-  function stopServer(id) {
+  /* Wait until a process is ACTUALLY dead (close event / exitCode),
+     escalating the kill once. Resolves true only on verified death —
+     a timeout alone never counts as "stopped". */
+  function waitForDeath(proc, timeoutMs) {
+    if (!proc || proc.exitCode !== null || proc.signalCode) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (dead) => {
+        if (done) return; done = true;
+        clearTimeout(escalate); clearTimeout(giveUp);
+        resolve(dead);
+      };
+      proc.once('close', () => finish(true));
+      proc.once('exit', () => finish(true));
+      const escalate = setTimeout(() => {
+        if (proc.exitCode === null && !proc.signalCode) {
+          // Force-kill the whole tree/group, then keep waiting.
+          if (process.platform === 'win32') killTree(proc);
+          else {
+            try { process.kill(-proc.pid, 'SIGKILL'); }
+            catch { try { proc.kill('SIGKILL'); } catch { /* gone */ } }
+          }
+        }
+      }, Math.max(250, Math.floor(timeoutMs / 2)));
+      const giveUp = setTimeout(
+        () => finish(proc.exitCode !== null || !!proc.signalCode), timeoutMs);
+      if (escalate.unref) escalate.unref();
+      if (giveUp.unref) giveUp.unref();
+    });
+  }
+
+  async function stopServer(id, opts = {}) {
+    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 6000;
     const targets = id ? [servers.get(id)].filter(Boolean) : [...servers.values()];
-    if (!targets.length) return Promise.resolve({ stopped: [] });
-    return Promise.all(targets.map((s) => new Promise((resolve) => {
-      servers.delete(s.id);
-      if (s.exited || s.proc.exitCode !== null) {
-        emitEvent({ type: 'serverStopped', serverId: s.id, command: s.command });
-        return resolve(s.command);
+    if (!targets.length) return { stopped: [], failed: [], ok: true };
+    const stopped = [];
+    const failed = [];
+    await Promise.all(targets.map(async (srv) => {
+      if (srv.exited || srv.proc.exitCode !== null || srv.proc.signalCode) {
+        servers.delete(srv.id);
+        emitEvent({ type: 'serverStopped', serverId: srv.id, command: srv.command });
+        stopped.push(srv.command);
+        return;
       }
-      const t = setTimeout(() => resolve(s.command), 4000);
-      s.proc.once('close', () => { clearTimeout(t); resolve(s.command); });
-      killTree(s.proc);
-      emitEvent({ type: 'serverStopped', serverId: s.id, command: s.command });
-    }))).then((stopped) => ({ stopped }));
+      killTree(srv.proc);
+      const dead = await waitForDeath(srv.proc, timeoutMs);
+      if (dead) {
+        srv.exited = true;
+        servers.delete(srv.id);
+        emitEvent({ type: 'serverStopped', serverId: srv.id, command: srv.command });
+        stopped.push(srv.command);
+      } else {
+        // Still alive: keep it tracked so listServers/retry see the
+        // truth, and report failure instead of claiming stopped.
+        failed.push(srv.command);
+        emitEvent({ type: 'serverStopFailed', serverId: srv.id, command: srv.command });
+      }
+    }));
+    return { stopped, failed, ok: failed.length === 0 };
   }
 
   function listServers() {
@@ -632,22 +695,31 @@ function createTerminal({ getRoot, homeDir, onChunk, onEvent } = {}) {
     return out;
   }
 
-  function stopActive() {
+  async function stopActive(opts = {}) {
     if (!activeProc) return false;
     const proc = activeProc;
     const cmd = activeCommand ? activeCommand.command : '';
-    activeProc = null;
-    activeCommand = null;
+    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 6000;
     killTree(proc);
+    const dead = await waitForDeath(proc, timeoutMs);
+    if (!dead) return false; // still running — do not claim stopped
+    if (activeProc === proc) { activeProc = null; activeCommand = null; }
     emitEvent({ type: 'chunk', chunk: '\n[Vertex: stopped by user]\n', source: 'user' });
     emitEvent({ type: 'end', command: cmd, cwd: currentCwd(), code: -2, source: 'user', running: false });
     return true;
   }
 
-  async function stopAll() {
-    const stoppedCmd = stopActive();
-    const res = await stopServer();
-    return { stoppedCommand: stoppedCmd, stoppedServers: res.stopped || [] };
+  async function stopAll(opts = {}) {
+    const hadActive = !!activeProc;
+    const stoppedCmd = await stopActive(opts);
+    const res = await stopServer(undefined, opts);
+    return {
+      stoppedCommand: stoppedCmd,
+      failedCommand: hadActive && !stoppedCmd,
+      stoppedServers: res.stopped || [],
+      failedServers: res.failed || [],
+      ok: (!hadActive || stoppedCmd) && (res.failed || []).length === 0,
+    };
   }
 
   function sendInput(text) {

@@ -202,9 +202,19 @@ test('manager: preserveOnFail keeps connected state on disk across offline recon
   });
   const mgr = M.createMcpManager({ store, openExternal: () => {}, homeDir: dir, dataDir: dir });
   await mgr.reconnectAll();
-  assert.equal(store.getMcpPublic().custom_offline.connected, true);
-  assert.equal(mgr.status().custom_offline.connected, true);
-  assert.equal(mgr.status().custom_offline.live, false);
+  // Saved state survives for a later retry, but it must NOT claim
+  // live connected / AI-usable when reconnect failed.
+  assert.equal(store.getMcpPublic().custom_offline.connected, false);
+  assert.equal(store.getMcpPublic().custom_offline.savedConnected, true);
+  const st = mgr.status().custom_offline;
+  assert.equal(st.connected, false);
+  assert.equal(st.live, false);
+  assert.equal(st.aiUsable, false);
+  assert.equal(st.savedConnected, true);
+  assert.equal(st.needsReconnect, true);
+  assert.deepEqual(st.tools, []);
+  assert.deepEqual(st.savedTools, ['ping']);
+  assert.equal(mgr.allTools().length, 0);
 });
 
 test('oauth discovery: issuer with path uses RFC 8414 well-known insertion (Stripe)', () => {
@@ -632,4 +642,56 @@ test('plugin upload UI + real MCP links are wired', () => {
   assert.ok(!html.includes('https://mcp.hostinger.com/mcp')); // guessed path removed
   assert.deepEqual(M.splitCommand('npx -y "my server" --flag'), ['npx', '-y', 'my server', '--flag']);
   assert.equal(PLUGIN.explainMcpError(new Error('MCP initialize timed out after 30s'), 'X').code, 'NO_RESPONSE');
+});
+
+test('catalog: exactly 37 MCPs, dead sqlite/brave/gitlab/jira defs removed, version from package.json', () => {
+  assert.equal(M.FREE_MCP_IDS.length, 37);
+  for (const dead of ['sqlite', 'brave', 'gitlab', 'jira']) {
+    assert.equal(M.catalogEntry(dead, ctx), null, dead);
+    assert.ok(!M.FREE_MCP_IDS.includes(dead), dead);
+  }
+  const pkg = require('../package.json');
+  assert.equal(pkg.version, '0.1.0');
+  assert.equal(M.CLIENT_INFO.version, pkg.version);
+  // Honest internal naming: built-ins are not official MCP servers.
+  assert.equal(M.catalogEntry('fetch', ctx).officialMcpServer, false);
+  assert.equal(M.catalogEntry('fetch', ctx).implementation, 'vertex-built-in-fetch');
+  assert.equal(M.catalogEntry('github', ctx).officialMcpServer, false);
+  assert.equal(M.catalogEntry('github', ctx).implementation, 'vertex-github-api');
+});
+
+test('manager: per-tool on/off persists across disconnect/reconnect, never reset', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-mcp-toolstate-'));
+  const store = createStore(dir, null);
+  const mgr = M.createMcpManager({ store, openExternal: () => {}, homeDir: dir, dataDir: dir });
+  await mgr.connect('fetch');
+  assert.equal(mgr.allTools().length, 1);
+  mgr.setToolEnabled('fetch', 'fetch', false);
+  assert.equal(mgr.allTools().length, 0);
+  assert.deepEqual(mgr.status().fetch.toolStates, [{ name: 'fetch', on: false }]);
+  assert.equal(mgr.status().fetch.aiUsable, false);
+  mgr.disconnect('fetch');
+  await mgr.connect('fetch');
+  assert.deepEqual(mgr.status().fetch.disabledTools, ['fetch']);
+  assert.deepEqual(mgr.status().fetch.toolStates, [{ name: 'fetch', on: false }]);
+  assert.equal(mgr.allTools().length, 0);
+  mgr.setToolEnabled('fetch', 'fetch', true);
+  assert.equal(mgr.allTools().length, 1);
+  mgr.disconnect('fetch');
+});
+
+test('manager: custom server with zero tools is not connected', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-mcp-zero-'));
+  const serverPath = path.join(dir, 'zero.js');
+  fs.writeFileSync(serverPath, `
+    let buf='';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data',(c)=>{buf+=c;let i;while((i=buf.indexOf('\\n'))>=0){const line=buf.slice(0,i).trim();buf=buf.slice(i+1);if(!line)continue;const m=JSON.parse(line);const reply=(r)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:r})+'\\n');if(m.method==='initialize')reply({protocolVersion:'2025-03-26',capabilities:{},serverInfo:{name:'zero',version:''}});else if(m.method==='tools/list')reply({tools:[]});}});
+  `);
+  const store = createStore(dir, null);
+  const mgr = M.createMcpManager({ store, openExternal: () => {}, homeDir: dir, dataDir: dir });
+  mgr.addCustom('custom_zero', { name: 'Zero', type: 'command', command: `${process.execPath} ${serverPath}` });
+  await assert.rejects(() => mgr.connect('custom_zero'), /no tools/);
+  assert.equal(mgr.status().custom_zero.connected, false);
+  assert.equal(mgr.status().custom_zero.custom.version, ''); // never invented 1.0.0
 });

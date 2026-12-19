@@ -21,7 +21,12 @@ const path = require('path');
 const { installPlugin, removePluginFiles, explainMcpError, PluginError } = require('./mcp-plugin');
 
 const PROTOCOL_VERSION = '2025-03-26';
-const CLIENT_INFO = { name: 'Vertex', version: '0.1.0' };
+/* Client version comes from package.json (single source of truth,
+   currently 0.1.0) — never a separately hardcoded copy. */
+let APP_VERSION = '';
+try { APP_VERSION = String(require('../package.json').version || ''); } catch { APP_VERSION = ''; }
+const CLIENT_INFO = { name: 'Vertex', version: APP_VERSION };
+const USER_AGENT = APP_VERSION ? `Vertex/${APP_VERSION}` : 'Vertex';
 const GITHUB_MCP_CLIENT_ID = (process.env.VERTEX_GITHUB_CLIENT_ID || 'Ov23liiaKQ6o90Zkl9PY').trim();
 const GITHUB_PERMISSIONS_URL = `https://github.com/settings/connections/applications/${GITHUB_MCP_CLIENT_ID}`;
 
@@ -86,7 +91,6 @@ const REMOTE = {
   cloudflare: 'https://mcp.cloudflare.com/mcp',
   supabase: 'https://mcp.supabase.com/mcp',
   atlassian: 'https://mcp.atlassian.com/v2/mcp',
-  jira: 'https://mcp.atlassian.com/v2/mcp',
   canva: 'https://mcp.canva.com/mcp',
   netlify: 'https://mcp.netlify.com/mcp',
   // Official Hostinger remote MCP: browser OAuth sign-in, no API key.
@@ -243,7 +247,8 @@ function catalogEntry(id, ctx) {
   const project = ctx.projectPath || ctx.homeDir || '.';
   switch (id) {
     case 'github':
-      return { kind: 'github-oauth' };
+      // Vertex's own GitHub API integration via OAuth — not the official GitHub MCP server.
+      return { kind: 'github-oauth', implementation: 'vertex-github-api', officialMcpServer: false };
     case 'filesystem':
       return { kind: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', project] };
     case 'memory':
@@ -254,7 +259,8 @@ function catalogEntry(id, ctx) {
     case 'sequentialthinking':
       return { kind: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-sequential-thinking'] };
     case 'fetch':
-      return { kind: 'builtin' };
+      // Vertex built-in fetch tool, in-process — not an official MCP server process.
+      return { kind: 'builtin', implementation: 'vertex-built-in-fetch', officialMcpServer: false };
     case 'chromedevtools':
       return { kind: 'stdio', command: 'npx', args: ['-y', 'chrome-devtools-mcp@latest'] };
     case 'puppeteer':
@@ -323,18 +329,6 @@ function catalogEntry(id, ctx) {
           help: 'Paste your PostgreSQL connection string. Queries run read-only. It is stored encrypted on this computer and never sent to the AI model.',
         },
       };
-    case 'sqlite':
-      return {
-        kind: 'stdio', command: 'uvx', args: ['mcp-server-sqlite', '--db-path', '{secret}'],
-        secret: { label: 'SQLite database file path', placeholder: 'C:\\path\\to\\database.db' },
-      };
-    case 'brave':
-      return {
-        kind: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-brave-search'],
-        secret: { label: 'Brave Search API key', placeholder: 'BSA…', env: 'BRAVE_API_KEY' },
-      };
-    case 'gitlab':
-      return { kind: 'http', url: 'https://gitlab.com/api/v4/mcp' };
     default: {
       if (GOOGLE_SERVERS[id]) {
         const { googleConfig } = require('./auth');
@@ -975,7 +969,7 @@ async function builtinCall(name, args) {
   const url = String((args && args.url) || '');
   if (!/^https?:\/\//i.test(url)) throw new Error('fetch needs an http(s) URL.');
   const res = await fetch(url, {
-    headers: { 'User-Agent': 'Vertex/0.1.0' },
+    headers: { 'User-Agent': USER_AGENT },
     signal: AbortSignal.timeout(30000),
   });
   const text = await res.text();
@@ -1129,7 +1123,7 @@ class GitHubMcpClient {
         headers: {
           Authorization: `Bearer ${this.token}`,
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'Vertex/0.1.0',
+          'User-Agent': USER_AGENT,
           ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
         },
         body: opts.body ? JSON.stringify(opts.body) : undefined,
@@ -1438,6 +1432,20 @@ function createMcpManager(opts) {
           throw e;
         }
       }
+      // Zero tools != connected, for catalog servers too: a server
+      // the AI cannot call anything on must not claim Connected.
+      if (!Array.isArray(tools) || !tools.length) {
+        try { client.close(); } catch { /* noop */ }
+        const err = new Error(`"${id}" connected but offers no tools, so Vertex has nothing to use. It is not marked connected.`);
+        err.code = 'NO_TOOLS';
+        throw err;
+      }
+      if (tools.some((t) => !t || typeof t.name !== 'string' || !t.name.trim())) {
+        try { client.close(); } catch { /* noop */ }
+        const err = new Error(`"${id}" returned a tool without a name in tools/list, which Vertex cannot use. It is not marked connected.`);
+        err.code = 'BAD_TOOLS';
+        throw err;
+      }
       // A custom/uploaded server only counts as Connected if it really
       // speaks MCP and exposes usable tools — otherwise a clear error
       // and nothing is marked connected.
@@ -1467,10 +1475,16 @@ function createMcpManager(opts) {
         }
       }
       clients.set(id, { client, tools, def });
+      const prevRec = store.getMcpRecord(id);
       const patch = {
         connected: true,
-        enabled: true,
+        enabled: prevRec.enabled !== false,
         tools: tools.map((t) => t.name),
+        // Per-tool on/off choices persist across reconnects — a
+        // reconnect must never reset a tool the user turned off.
+        disabledTools: Array.isArray(prevRec.disabledTools) ? prevRec.disabledTools : [],
+        implementation: def.implementation || (isCustom ? 'custom' : 'mcp-server'),
+        officialMcpServer: def.officialMcpServer !== false,
         lastError: '',
       };
       if ((def.secret || def.secretFallback || isCustom) && secretValue) patch.secret = { ...(savedSecret || {}), value: secretValue };
@@ -1514,28 +1528,68 @@ function createMcpManager(opts) {
     const records = store.getMcpRecords();
     for (const id of Object.keys(records)) {
       const live = clients.get(id);
-      const persistedConnected = !!records[id].connected;
+      const savedConnected = !!records[id].connected;
+      const disabledTools = Array.isArray(records[id].disabledTools) ? [...records[id].disabledTools] : [];
+      const liveTools = live ? live.tools.map((t) => t.name) : [];
+      const isLive = !!live && liveTools.length > 0;
       out[id] = {
-        connected: !!live || persistedConnected,
-        live: !!live,
+        // connected/live/aiUsable mean verified live RIGHT NOW.
+        // A saved connection whose reconnect failed (or has not run
+        // yet) is savedConnected + needsReconnect, never connected.
+        connected: isLive,
+        live: isLive,
+        aiUsable: isLive && records[id].enabled !== false
+          && liveTools.some((n) => !disabledTools.includes(n)),
+        savedConnected,
+        needsReconnect: savedConnected && !isLive && !connecting.has(id),
         connecting: connecting.has(id),
         enabled: records[id].enabled !== false,
-        tools: live ? live.tools.map((t) => t.name) : (records[id].tools || []),
-        toolCount: live ? live.tools.length : (records[id].tools || []).length,
+        tools: liveTools,
+        savedTools: Array.isArray(records[id].tools) ? [...records[id].tools] : [],
+        toolCount: liveTools.length,
+        savedToolCount: (records[id].tools || []).length,
+        disabledTools,
+        toolStates: liveTools.map((name) => ({ name, on: !disabledTools.includes(name) })),
+        implementation: records[id].implementation || (records[id].custom ? 'custom' : 'mcp-server'),
+        officialMcpServer: records[id].officialMcpServer !== false,
         hasSecret: !!records[id].secretEnc,
-        custom: records[id].custom || null,
+        custom: records[id].custom
+          ? { ...records[id].custom, version: records[id].custom.version || '' } : null,
         lastError: records[id].lastError || '',
       };
     }
     for (const [id, entry] of clients) {
-      if (!out[id]) out[id] = { connected: true, live: true, connecting: false, enabled: true, tools: entry.tools.map((t) => t.name), toolCount: entry.tools.length };
+      if (!out[id]) {
+        const names = entry.tools.map((t) => t.name);
+        out[id] = {
+          connected: names.length > 0, live: names.length > 0,
+          aiUsable: names.length > 0, savedConnected: false, needsReconnect: false,
+          connecting: false, enabled: true, tools: names, savedTools: names,
+          toolCount: names.length, savedToolCount: names.length,
+          disabledTools: [], toolStates: names.map((name) => ({ name, on: true })),
+          implementation: (entry.def && entry.def.implementation) || 'mcp-server',
+          officialMcpServer: !entry.def || entry.def.officialMcpServer !== false,
+          hasSecret: false, custom: null, lastError: '',
+        };
+      }
     }
     // First-time connect has no saved record yet; still report connecting
     // so the UI loader/detail state stays correct until it settles.
     for (const id of connecting.keys()) {
-      if (!out[id]) out[id] = { connected: false, live: false, connecting: true, enabled: true, tools: [], toolCount: 0 };
+      if (!out[id]) out[id] = { connected: false, live: false, aiUsable: false, savedConnected: false, needsReconnect: false, connecting: true, enabled: true, tools: [], savedTools: [], toolCount: 0, savedToolCount: 0, disabledTools: [], toolStates: [], hasSecret: false, custom: null, lastError: '' };
     }
     return out;
+  }
+
+  /* Per-tool on/off, persisted in the store so it survives
+     reconnects and restarts (never reset by connect()). */
+  function setToolEnabled(id, toolName, enabled) {
+    const rec = store.getMcpRecord(id);
+    const disabled = new Set(Array.isArray(rec.disabledTools) ? rec.disabledTools : []);
+    if (enabled) disabled.delete(toolName); else disabled.add(toolName);
+    store.saveMcp(id, { disabledTools: [...disabled] });
+    emitStatus();
+    return status()[id] || null;
   }
 
   /* Tools offered to the model, namespaced so servers can't collide. */
@@ -1544,7 +1598,9 @@ function createMcpManager(opts) {
     for (const [id, entry] of clients) {
       const rec = store.getMcpRecord(id);
       if (rec.enabled === false) continue;
+      const disabled = new Set(Array.isArray(rec.disabledTools) ? rec.disabledTools : []);
       for (const t of entry.tools) {
+        if (disabled.has(t.name)) continue;
         out.push({
           serverId: id,
           toolName: t.name,
@@ -1600,6 +1656,7 @@ function createMcpManager(opts) {
     if (clean.headers && typeof clean.headers === 'object') { secret.headers = { ...(secret.headers || {}), ...clean.headers }; }
     delete clean.env;
     delete clean.headers;
+    clean.version = clean.version || '';
     store.saveMcp(id, {
       custom: clean,
       connected: false,
@@ -1666,10 +1723,10 @@ function createMcpManager(opts) {
     clients.clear();
   }
 
-  return { connect, disconnect, status, allTools, callTool, reconnectAll, addCustom, uploadPlugin, removeCustom, definitionFor, closeAll };
+  return { connect, disconnect, status, setToolEnabled, allTools, callTool, reconnectAll, addCustom, uploadPlugin, removeCustom, definitionFor, closeAll };
 }
 
 module.exports = {
   createMcpManager, catalogEntry, findSystemBrowser, parseSse, StdioClient, HttpClient, GitHubMcpClient, oauthDiscoveryUrls,
-  PROTOCOL_VERSION, REMOTE, FREE_MCP_IDS, GITHUB_PERMISSIONS_URL, GOOGLE_SERVERS, splitCommand,
+  PROTOCOL_VERSION, CLIENT_INFO, APP_VERSION, REMOTE, FREE_MCP_IDS, GITHUB_PERMISSIONS_URL, GOOGLE_SERVERS, splitCommand,
 };

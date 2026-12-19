@@ -44,13 +44,10 @@ function localWhisperPaths(userDataDir) {
 
 function pickGeminiAudioModel(store) {
   const rec = store.getProviderRecord ? store.getProviderRecord('gemini') : {};
-  const enabled = (rec.models || []).filter((m) => m.on).map((m) => m.id);
-  const all = (rec.models || []).map((m) => m.id);
-  const preferred = enabled.find((id) => /flash/i.test(id))
-    || enabled[0]
-    || all.find((id) => /gemini-2\.[05]-flash|gemini-3.*flash/i.test(id))
-    || 'gemini-2.5-flash';
-  return preferred;
+  // ONLY a model the user fetched and enabled. No disabled model and
+  // no hardcoded fallback name may be used for transcription.
+  const enabled = (rec.models || []).filter((m) => m && m.on && m.id).map((m) => m.id);
+  return enabled.find((id) => /flash/i.test(id)) || enabled[0] || null;
 }
 
 function transcribeLocal(bin, model, audioBuffer, language) {
@@ -85,11 +82,11 @@ async function transcribe({ store, userDataDir, audioBase64, mimeType, language 
 
   // 1. Gemini native multimodal audio (best for English, Urdu, Roman Urdu & mixed tech speech).
   const geminiKey = store.getProviderKey('gemini');
-  if (geminiKey) {
+  const geminiModel = geminiKey ? pickGeminiAudioModel(store) : null;
+  if (geminiKey && geminiModel) {
     try {
-      const model = pickGeminiAudioModel(store);
-      const text = await transcribeWithGemini(geminiKey, model, audioBase64, mimeType || 'audio/wav', language);
-      if (text) return { text, engine: 'gemini-audio' };
+      const text = await transcribeWithGemini(geminiKey, geminiModel, audioBase64, mimeType || 'audio/wav', language);
+      if (text) return { text, engine: 'gemini-audio', model: geminiModel };
     } catch { /* fall through to Whisper */ }
   }
 
@@ -112,6 +109,9 @@ async function transcribe({ store, userDataDir, audioBase64, mimeType, language 
     const text = await transcribeLocal(local.bin, local.model, audio, language);
     if (!text) throw new Error('No speech was detected. Press the mic and speak clearly.');
     return { text, engine: 'local-whisper' };
+  }
+  if (geminiKey && !geminiModel) {
+    throw new Error('Voice needs an enabled Gemini model: fetch Gemini models in Settings > Providers & API Keys and turn one on, or add a Groq/OpenAI key.');
   }
   if (geminiKey) {
     throw new Error('Could not hear you clearly. Move closer to the microphone and try again.');

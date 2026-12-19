@@ -40,7 +40,6 @@ function compareVersions(a, b) {
 }
 
 const crypto = require('crypto');
-const RELEASE_URL = 'https://github.com/zemmindgroup/vertex/releases/download/latest/VertexInstaller.exe';
 function adminToken(req){return String((req.headers&&(req.headers['x-admin-token']||req.headers['X-Admin-Token']))||'')}
 function isMasterAdmin(req){const e=process.env.ADMIN_TOKEN||'',g=adminToken(req);return !!e&&!!g&&e.length===g.length&&crypto.timingSafeEqual(Buffer.from(e),Buffer.from(g))}
 const ROLES=['admin','editor','viewer'];
@@ -105,22 +104,34 @@ async function handleRequest(req, res, getDb) {
       }
 
       if (url.pathname === '/api/latest' && req.method === 'GET') {
-        const fallback = { ok: true, version: null, windowsUrl: 'https://vertex.zemmind.com/downloads/VertexInstaller.exe', macUrl: 'https://vertex.zemmind.com/downloads/Vertex.dmg', windowsFileName:'VertexInstaller.exe', macFileName:'Vertex.dmg' };
-        if (!db) return send(res, 200, fallback);
-        const latest = await db.collection('app_updates').find({}).sort({ releaseDate: -1 }).limit(1).toArray().then(r=>r[0]||null).catch(()=>null);
-        if (!latest) return send(res, 200, fallback);
-        return send(res, 200, { ok:true, version:latest.version||null, windowsUrl:latest.windowsUrl||latest.downloadUrl||fallback.windowsUrl, macUrl:latest.macUrl||fallback.macUrl, windowsFileName:latest.windowsFileName||fallback.windowsFileName, macFileName:latest.macFileName||fallback.macFileName, releaseNotes:latest.releaseNotes||'', mandatory:!!latest.mandatory, releaseDate:latest.releaseDate||null });
+        // No hardcoded fake download URLs: if the DB is down or
+        // nothing was published, say so honestly (503 / null URLs).
+        if (!db) return send(res, 503, { ok: false, error: 'database not configured', version: null, windowsUrl: null, macUrl: null, windowsFileName: null, macFileName: null });
+        let latest;
+        try {
+          latest = await db.collection('app_updates').find({}).sort({ releaseDate: -1 }).limit(1).toArray().then(r=>r[0]||null);
+        } catch { return send(res, 503, { ok: false, error: 'database unavailable', version: null, windowsUrl: null, macUrl: null, windowsFileName: null, macFileName: null }); }
+        if (!latest) return send(res, 200, { ok: true, published: false, version: null, windowsUrl: null, macUrl: null, windowsFileName: null, macFileName: null });
+        return send(res, 200, { ok:true, published: true, version:latest.version||null, windowsUrl:latest.windowsUrl||latest.downloadUrl||null, macUrl:latest.macUrl||null, windowsFileName:latest.windowsFileName||null, macFileName:latest.macFileName||null, releaseNotes:latest.releaseNotes||'', mandatory:!!latest.mandatory, releaseDate:latest.releaseDate||null });
       }
       if (url.pathname === '/api/update-check' && req.method === 'GET') {
         const current = url.searchParams.get('version') || '0.0.0';
-        if (!db) return send(res, 200, { ok: true, db: false, updateAvailable: false, currentVersion: current });
-        const latest = await db.collection('app_updates')
-          .find({}).sort({ releaseDate: -1 }).limit(1).toArray()
-          .then((r) => r[0] || null).catch(() => null);
+        // Failure is distinguishable from "up to date":
+        // ok:false + updateAvailable:null, never a fake false.
+        if (!db) return send(res, 503, { ok: false, db: false, error: 'database not configured', updateAvailable: null, currentVersion: current });
+        let latest;
+        try {
+          latest = await db.collection('app_updates')
+            .find({}).sort({ releaseDate: -1 }).limit(1).toArray()
+            .then((r) => r[0] || null);
+        } catch { return send(res, 503, { ok: false, db: false, error: 'database unavailable', updateAvailable: null, currentVersion: current }); }
         const platform = url.searchParams.get('platform') || '';
         const platformUrl = platform === 'darwin' ? (latest && latest.macUrl) : (latest && (latest.windowsUrl || latest.downloadUrl));
-        if (!latest || !latest.version || !platformUrl) {
-          return send(res, 200, { ok: true, db: true, updateAvailable: false, currentVersion: current });
+        if (!latest || !latest.version) {
+          return send(res, 200, { ok: true, db: true, updateAvailable: false, reason: 'no-update-published', currentVersion: current });
+        }
+        if (!platformUrl) {
+          return send(res, 200, { ok: true, db: true, updateAvailable: false, reason: 'no-download-for-platform', currentVersion: current, latestVersion: String(latest.version) });
         }
         const updateAvailable = compareVersions(current, latest.version) < 0;
         return send(res, 200, {
@@ -140,9 +151,9 @@ async function handleRequest(req, res, getDb) {
       if (url.pathname === '/api/stats' && req.method === 'GET') {
         const ctx=await authContext(req,db); if(!ctx) return send(res, 401, { error: 'access token not accepted' });
         if (!db) return send(res, 503, { error: 'database not configured' });
-        const count = async (c, q) => { try { return await db.collection(c).countDocuments(q || {}); } catch { return 0; } };
+        const count = async (c, q) => { try { return await db.collection(c).countDocuments(q || {}); } catch { return null; } }; // null = unknown, never a fake 0
         const users = await count('users');
-        const websiteDownloadQuery = { $or: [{ source: 'website' }, { source: { $exists: false } }, { source: '' }] };
+        const websiteDownloadQuery = { source: 'website' }; // empty/missing source is NOT a website download
         const downloads = await count('downloads', websiteDownloadQuery);
         const websiteDownloads = downloads;
         const appInstalls = await count('usage_events', { type: { $in: ['download', 'install', 'first_run'] } });
@@ -156,10 +167,20 @@ async function handleRequest(req, res, getDb) {
         const userList = await db.collection('users').find({}).sort({ lastSeenAt: -1 }).limit(200).toArray().then(r=>r.map(u=>({id:String(u._id||u.email||''),name:u.name||'',email:u.email||'',picture:u.picture||'',provider:u.provider||'',appVersion:u.appVersion||'',sessionCount:u.sessionCount||0,totalUsageMinutes:u.totalUsageMinutes||0,firstSeenAt:u.firstSeenAt||null,lastSeenAt:u.lastSeenAt||null,blocked:!!u.blocked,blockedAt:u.blockedAt||null}))).catch(()=>[]);
         const events = await db.collection('usage_events').find({}).sort({ at: -1 }).limit(2000).toArray().catch(()=>[]);
         const tally=(k)=>{const m={};for(const e of events){const v=e[k];if(v)m[v]=(m[v]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count).slice(0,20)};
+        const contactTotal = await count('contact_inquiries');
         const contact = await db.collection('contact_inquiries').find({}).sort({ at: -1 }).limit(50).toArray().then(r=>r.map(c=>({name:c.name||'',email:c.email||'',subject:c.subject||'',message:c.message||'',at:c.at}))).catch(()=>[]);
         const recentDownloads = await db.collection('downloads').find(websiteDownloadQuery).sort({ at: -1 }).limit(20).toArray().then(r=>r.map(d=>({appVersion:d.appVersion||'',source:d.source||'',at:d.at}))).catch(()=>[]);
         const adminUsers=can(ctx,'manage_admins')?await db.collection('admin_users').find({}).sort({createdAt:1}).limit(100).toArray().then(r=>r.map(publicAdmin)).catch(()=>[]):[];
-        return send(res, 200, { ok: true, me:ctx, adminUsers, users, downloads, websiteDownloads, appInstalls, usageEvents, userList, providers:tally('provider'), models:tally('model'), mcps:(()=>{const seen=new Set(),m={};for(const e of events){if(!e.mcp||(e.type!=='mcp_connect'&&e.type!=='mcp'))continue;const acct=String(e.email||e.userId||'');if(!acct)continue;const k=acct+'|'+e.mcp;if(seen.has(k))continue;seen.add(k);m[e.mcp]=(m[e.mcp]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count).slice(0,20)})(), tools:tally('tool'), contact, recentDownloads, feedback: { good: feedbackGood, bad: feedbackBad, recent: recentFeedback }, latestUpdate: latest ? { version: latest.version, downloadUrl: latest.downloadUrl, windowsUrl:latest.windowsUrl||latest.downloadUrl, macUrl:latest.macUrl||'', windowsFileName:latest.windowsFileName||'VertexInstaller.exe', macFileName:latest.macFileName||'Vertex.dmg', releaseNotes:latest.releaseNotes||'', mandatory: !!latest.mandatory, releaseDate:latest.releaseDate||null } : null });
+        const truncation = {
+          userList: { limit: 200, total: users, truncated: users !== null && users > userList.length },
+          feedbackRecent: { limit: 50, total: (feedbackGood === null || feedbackBad === null) ? null : feedbackGood + feedbackBad, truncated: (feedbackGood !== null && feedbackBad !== null) ? (feedbackGood + feedbackBad) > recentFeedback.length : null },
+          feedbackUserLookup: { limit: 500, total: users, truncated: users !== null && users > feedbackUsers.length },
+          usageTallies: { sampledEvents: events.length, totalEvents: usageEvents, truncated: usageEvents !== null && usageEvents > events.length, topPerTally: 20 },
+          contact: { limit: 50, total: contactTotal, truncated: contactTotal !== null && contactTotal > contact.length },
+          recentDownloads: { limit: 20, total: downloads, truncated: downloads !== null && downloads > recentDownloads.length },
+          adminUsers: { limit: 100, truncated: adminUsers.length >= 100 },
+        };
+        return send(res, 200, { ok: true, me:ctx, truncation, adminUsers, users, downloads, websiteDownloads, appInstalls, usageEvents, userList, providers:tally('provider'), models:tally('model'), mcps:(()=>{const seen=new Set(),m={};for(const e of events){if(!e.mcp||(e.type!=='mcp_connect'&&e.type!=='mcp'))continue;const acct=String(e.email||e.userId||'');if(!acct)continue;const k=acct+'|'+e.mcp;if(seen.has(k))continue;seen.add(k);m[e.mcp]=(m[e.mcp]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count).slice(0,20)})(), tools:tally('tool'), contact, recentDownloads, feedback: { good: feedbackGood, bad: feedbackBad, recent: recentFeedback }, latestUpdate: latest ? { version: latest.version, downloadUrl: latest.downloadUrl, windowsUrl:latest.windowsUrl||latest.downloadUrl, macUrl:latest.macUrl||'', windowsFileName:latest.windowsFileName||'VertexInstaller.exe', macFileName:latest.macFileName||'Vertex.dmg', releaseNotes:latest.releaseNotes||'', mandatory: !!latest.mandatory, releaseDate:latest.releaseDate||null } : null });
       }
 
       if (url.pathname === '/api/github/status' && req.method === 'GET') return send(res, 200, { configured: !!process.env.VERTEX_GITHUB_CLIENT_SECRET });
@@ -167,15 +188,14 @@ async function handleRequest(req, res, getDb) {
         const ctx=await authContext(req,db); if(!ctx) return send(res,401,{error:'access token not accepted'});
         if(!db) return send(res,503,{error:'database not configured'});
         const id=String(url.searchParams.get('id')||''), email=String(url.searchParams.get('email')||'');
-        const all=await db.collection('users').find({}).limit(1000).toArray().catch(()=>[]);
-        const u=all.find(x=>String(x._id)===id||(email&&x.email===email)||String(x._id)===email);
+        const u=await db.collection('users').findOne({$or:[{_id:id},...(email?[{_id:email},{email}]:[])]}).catch(()=>null);
         if(!u) return send(res,404,{error:'user not found'});
         const evAll=await db.collection('usage_events').find({}).sort({at:-1}).limit(5000).toArray().catch(()=>[]);
         const ev=evAll.filter(e=>String(e.userId||'')===String(u._id)||(u.email&&e.email===u.email));
         const tally=k=>{const m={};for(const e of ev){if(e[k])m[e[k]]=(m[e[k]]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count)};
         const fbAll=await db.collection('feedback').find({}).sort({at:-1}).limit(500).toArray().catch(()=>[]);
         const feedback=fbAll.filter(f=>String(f.userId||'')===String(u._id)||(u.email&&f.email===u.email)).slice(0,20).map(f=>({id:String(f._id||''),rating:f.rating||'',comment:f.comment||'',chatTitle:f.chatTitle||'',provider:f.provider||'',model:f.model||'',appVersion:f.appVersion||'',userId:f.userId||String(u._id),name:u.name||'',email:f.email||u.email||'',picture:u.picture||'',userProvider:f.userProvider||u.provider||'',blocked:!!u.blocked,at:f.at}));
-        return send(res,200,{ok:true,user:{id:String(u._id),name:u.name||'',email:u.email||'',picture:u.picture||'',provider:u.provider||'',appVersion:u.appVersion||'',sessionCount:u.sessionCount||0,totalUsageMinutes:u.totalUsageMinutes||0,firstSeenAt:u.firstSeenAt||null,lastSeenAt:u.lastSeenAt||null,lastLoginAt:u.lastLoginAt||null,blocked:!!u.blocked,blockedAt:u.blockedAt||null},
+        return send(res,200,{ok:true,truncation:{usageEventsSampled:evAll.length,usageEventsLimit:5000,feedbackSampled:fbAll.length,feedbackLimit:500,feedbackShown:feedback.length},user:{id:String(u._id),name:u.name||'',email:u.email||'',picture:u.picture||'',provider:u.provider||'',appVersion:u.appVersion||'',sessionCount:u.sessionCount||0,totalUsageMinutes:u.totalUsageMinutes||0,firstSeenAt:u.firstSeenAt||null,lastSeenAt:u.lastSeenAt||null,lastLoginAt:u.lastLoginAt||null,blocked:!!u.blocked,blockedAt:u.blockedAt||null},
           usage:{events:ev.length,minutes:ev.reduce((a,e)=>a+(Number(e.minutes)||0),0),providers:tally('provider'),models:tally('model'),mcps:[...new Set(ev.filter(e=>e.mcp&&(e.type==='mcp_connect'||e.type==='mcp')).map(e=>e.mcp))].map(name=>({name,count:1})),tools:tally('tool'),types:tally('type'),
           recent:ev.slice(0,30).map(e=>({type:e.type||'',provider:e.provider||'',model:e.model||'',mcp:e.mcp||'',tool:e.tool||'',chatTitle:e.chatTitle||'',minutes:e.minutes||0,appVersion:e.appVersion||'',at:e.at}))},feedback});
       }
@@ -198,8 +218,7 @@ async function handleRequest(req, res, getDb) {
         const user = clean(data.user) || {};
         const id = user.id || user.email;
         if (!id) return send(res, 400, { error: 'user id or email required' });
-        const existingUsers=await db.collection('users').find({}).limit(5000).toArray().catch(()=>[]);
-        const existing=existingUsers.find(x=>String(x._id)===String(id)||(user.email&&x.email===user.email));
+        const existing=await db.collection('users').findOne({$or:[{_id:String(id)},...(user.email?[{email:user.email}]:[])]}).catch(()=>null);
         if(existing&&existing.blocked) return send(res,403,{ok:false,blocked:true,error:'This account has been blocked by the administrator. You cannot sign in to Vertex.'});
         const now = new Date();
         await db.collection('users').updateOne(
@@ -232,11 +251,10 @@ async function handleRequest(req, res, getDb) {
           appVersion: data.appVersion || '', at: new Date(),
         };
         if (ev.type === 'mcp_connect' && ev.mcp && (ev.userId || ev.email)) {
-          const prior = await db.collection('usage_events').find({}).limit(10000).toArray().catch(() => []);
           const acct = String(ev.email || ev.userId);
-          if (prior.some((e) => e.type === 'mcp_connect' && e.mcp === ev.mcp && String(e.email || e.userId || '') === acct)) {
-            return send(res, 200, { ok: true, deduped: true });
-          }
+          const prior = await db.collection('usage_events').findOne({ type: 'mcp_connect', mcp: ev.mcp, email: acct }).catch(() => null)
+            || await db.collection('usage_events').findOne({ type: 'mcp_connect', mcp: ev.mcp, userId: acct }).catch(() => null);
+          if (prior) return send(res, 200, { ok: true, deduped: true });
         }
         await db.collection('usage_events').insertOne(ev);
         if (ev.minutes > 0 && (ev.userId || ev.email)) {
@@ -269,7 +287,7 @@ async function handleRequest(req, res, getDb) {
         return send(res, 200, { ok: true });
       }
       if (url.pathname === '/api/download') {
-        await db.collection('downloads').insertOne({ appVersion: data.appVersion || '', source: String(data.source || 'website').trim().toLowerCase().slice(0, 40) || 'website', at: new Date() });
+        await db.collection('downloads').insertOne({ appVersion: data.appVersion || '', source: String(data.source || '').trim().toLowerCase().slice(0, 40), at: new Date() }); // empty source stays empty, not counted as website
         return send(res, 200, { ok: true });
       }
 
@@ -282,12 +300,11 @@ async function handleRequest(req, res, getDb) {
             const name=String(data.name||'').slice(0,120),email=String(data.email||'').slice(0,200).toLowerCase(),role=String(data.role||'viewer');
             if(!name||!ROLES.includes(role))return send(res,400,{error:'name and role Admin/Editor/Viewer required'});
             if(email&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))return send(res,400,{error:'email is not valid'});
-            const existing=await col.find({}).limit(200).toArray().catch(()=>[]);
-            if(email&&existing.some(u=>String(u.email||'').toLowerCase()===email))return send(res,409,{error:'panel user with this email already exists'});
+            if(email&&await col.findOne({email}).catch(()=>null))return send(res,409,{error:'panel user with this email already exists'});
             const wanted=String(data.accessToken||'').trim();
             if(wanted&&wanted.length<8)return send(res,400,{error:'access token must be at least 8 characters, or leave empty to auto-generate'});
             const accessToken=wanted||('vx_'+crypto.randomBytes(24).toString('base64url'));
-            if(existing.some(u=>u.tokenHash===tokenHash(accessToken)))return send(res,409,{error:'this access token is already used by another panel user'});
+            if(await col.findOne({tokenHash:tokenHash(accessToken)}).catch(()=>null))return send(res,409,{error:'this access token is already used by another panel user'});
             const doc={_id:crypto.randomUUID(),name,email,role,active:true,tokenHash:tokenHash(accessToken),createdAt:new Date(),createdBy:ctx.email||ctx.name};
             await col.insertOne(doc); return send(res,200,{ok:true,user:publicAdmin(doc),accessToken});
           }
@@ -312,8 +329,7 @@ async function handleRequest(req, res, getDb) {
           if(!can(ctx,'manage_users'))return send(res,403,{error:'Only Admin can block or delete Vertex users'});
           const id=String(data.id||''), email=String(data.email||'');
           if(!id&&!email)return send(res,400,{error:'user id or email required'});
-          const all=await db.collection('users').find({}).limit(5000).toArray().catch(()=>[]);
-          const u=all.find(x=>String(x._id)===id||(email&&x.email===email)||String(x._id)===email);
+          const u=await db.collection('users').findOne({$or:[{_id:id},...(email?[{_id:email},{email}]:[])]}).catch(()=>null);
           if(!u)return send(res,404,{error:'user not found'});
           if(url.pathname.endsWith('/block')){
             const blocked=data.blocked!==false;
@@ -338,7 +354,10 @@ async function handleRequest(req, res, getDb) {
           const version = String(data.version || '').replace(/^v/i, '');
           if (!/^\d+\.\d+\.\d+$/.test(version)) return send(res, 400, { error: 'version like 0.1.1 required' });
           const cleanFileName=(v,ext,def)=>{let n=String(v||'').trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g,'-').slice(0,120);if(!n)return def;if(!new RegExp('\\.'+ext+'$','i').test(n))n+='.'+ext;return n};
-          const doc = { version, windowsFileName: cleanFileName(data.windowsFileName,'exe','VertexInstaller.exe'), macFileName: cleanFileName(data.macFileName,'dmg','Vertex.dmg'), downloadUrl: String(data.windowsUrl || data.downloadUrl || RELEASE_URL).slice(0, 500), windowsUrl: String(data.windowsUrl || data.downloadUrl || RELEASE_URL).slice(0, 500), macUrl: String(data.macUrl || '').slice(0, 500), releaseNotes: String(data.releaseNotes || '').slice(0, 2000), mandatory: !!data.mandatory, releaseDate: new Date() };
+          const windowsUrl = String(data.windowsUrl || data.downloadUrl || '').slice(0, 500);
+          const macUrl = String(data.macUrl || '').slice(0, 500);
+          if (!windowsUrl && !macUrl) return send(res, 400, { error: 'a real Windows or Mac download URL is required to publish an update' });
+          const doc = { version, windowsFileName: cleanFileName(data.windowsFileName,'exe','VertexInstaller.exe'), macFileName: cleanFileName(data.macFileName,'dmg','Vertex.dmg'), downloadUrl: windowsUrl, windowsUrl, macUrl, releaseNotes: String(data.releaseNotes || '').slice(0, 2000), mandatory: !!data.mandatory, releaseDate: new Date() };
           await db.collection('app_updates').updateOne({ _id: 'latest' }, { $set: doc }, { upsert: true });
           return send(res, 200, { ok: true, ...doc });
         }

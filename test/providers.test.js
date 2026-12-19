@@ -183,3 +183,66 @@ test('transient 503 high-demand spikes are retried automatically and succeed', a
   assert.equal(tries, 3);
   assert.equal(reply, 'Recovered OK!');
 });
+
+test('zero models is not ok: fetchModels/validateProvider reject, stale models cleared', async () => {
+  const empty = async () => ({ ok: true, text: async () => JSON.stringify({ data: [] }) });
+  await assert.rejects(() => P.fetchModels({ id: 'custom1', baseUrl: 'https://api.example.com/v1' }, 'k', empty), /no usable models/);
+  await assert.rejects(() => P.validateProvider({ id: 'custom1', baseUrl: 'https://api.example.com/v1' }, 'k', empty),
+    (e) => e.code === 'NO_MODELS');
+  await assert.rejects(() => P.validateProvider({ id: 'custom1', baseUrl: '' }, 'k', empty),
+    (e) => e.code === 'NO_BASE_URL');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-provider-stale-'));
+  const store = createStore(dir, null);
+  store.saveProvider('custom1', { key: 'k', baseUrl: 'https://api.example.com/v1', connected: true, models: [{ id: 'old', name: 'Old', on: true }] });
+  assert.equal(store.getProvidersPublic().custom1.connected, true);
+  await assert.rejects(
+    () => P.fetchModelsAndStore(store, { id: 'custom1', baseUrl: 'https://api.example.com/v1' }, 'k', empty),
+    /no usable models/);
+  const pub = store.getProvidersPublic().custom1;
+  assert.equal(pub.connected, false);
+  assert.deepEqual(pub.models, []);
+  assert.match(pub.lastError, /no usable models/);
+  // Zero-model record can never report connected even if saved that way.
+  store.saveProvider('custom1', { connected: true, models: [] });
+  assert.equal(store.getProvidersPublic().custom1.connected, false);
+});
+
+test('validateProvider + fetchModelsAndStore success marks validated with real models', async () => {
+  const fake = async () => ({ ok: true, text: async () => JSON.stringify({ data: [{ id: 'm1' }, { id: 'm2' }] }) });
+  const v = await P.validateProvider({ id: 'custom1', baseUrl: 'https://api.example.com/v1' }, 'k', fake);
+  assert.equal(v.ok, true);
+  assert.equal(v.modelCount, 2);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-provider-valid-'));
+  const store = createStore(dir, null);
+  const merged = await P.fetchModelsAndStore(store, { id: 'custom1', baseUrl: 'https://api.example.com/v1' }, 'k', fake);
+  assert.equal(merged[0].on, true);
+  assert.equal(store.getProvidersPublic().custom1.connected, true);
+  assert.equal(store.getProvidersPublic().custom1.validated, true);
+});
+
+test('transcribeWithGemini requires an enabled model, no hardcoded fallback', async () => {
+  await assert.rejects(() => P.transcribeWithGemini('k', null, 'UklGRg==', 'audio/wav', 'en', async () => { throw new Error('must not fetch'); }),
+    (e) => e.code === 'NO_ENABLED_MODEL');
+  const { pickGeminiAudioModel } = require('../src/voice');
+  const mk = (models) => ({ getProviderRecord: () => ({ models }) });
+  assert.equal(pickGeminiAudioModel(mk([{ id: 'gemini-x-flash', on: false }])), null);
+  assert.equal(pickGeminiAudioModel(mk([])), null);
+  assert.equal(pickGeminiAudioModel(mk([{ id: 'a', on: true }, { id: 'b-flash', on: true }])), 'b-flash');
+});
+
+test('Cohere/Ollama tool limitation is surfaced, not silent', async () => {
+  assert.equal(P.toolSupport({ id: 'cohere' }).supported, false);
+  assert.match(P.toolSupport({ id: 'ollama' }).reason, /does not support tool calling/);
+  const phases = [];
+  const fake = async () => ({
+    ok: true,
+    text: async () => JSON.stringify({ message: { content: [{ text: 'plain reply' }] } }),
+  });
+  const reply = await P.chatWithTools({ id: 'cohere' }, 'k', 'command', [{ role: 'user', content: 'hi' }],
+    [{ name: 'mcp__fetch__fetch', description: 'fetch', inputSchema: { type: 'object', properties: {} } }],
+    async () => ({ text: 'x' }), fake, 5, undefined, undefined, (ev) => phases.push(ev));
+  assert.equal(reply, 'plain reply');
+  assert.equal(phases.length, 1);
+  assert.equal(phases[0].type, 'tools_unsupported');
+  assert.match(phases[0].detail, /Cohere/);
+});

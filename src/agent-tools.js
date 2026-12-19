@@ -578,6 +578,9 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
         case 'stop_server': {
           if (!terminal) return { text: 'No server manager.', isError: true };
           const res = await terminal.stopServer();
+          if (res.failed && res.failed.length) {
+            return { text: 'Could not stop server (process still running): ' + res.failed.join(', ') + (res.stopped.length ? '\nStopped: ' + res.stopped.join(', ') : ''), isError: true };
+          }
           return { text: res.stopped.length ? 'Stopped server: ' + res.stopped.join(', ') : 'No dev server was running.' };
         }
         case 'stop_terminal': {
@@ -586,6 +589,10 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
           const parts = [];
           if (res.stoppedCommand) parts.push('running terminal command');
           if (res.stoppedServers && res.stoppedServers.length) parts.push('server(s): ' + res.stoppedServers.join(', '));
+          const failed = [...(res.failedServers || []), ...(res.failedCommand ? ['running terminal command'] : [])];
+          if (failed.length) {
+            return { text: 'Could not stop (still running): ' + failed.join(', ') + (parts.length ? '\nStopped ' + parts.join(' and ') + '.' : ''), isError: true };
+          }
           return { text: parts.length ? 'Stopped ' + parts.join(' and ') + '.' : 'Nothing was running in the terminal.' };
         }
         case 'send_terminal_input': {
@@ -614,7 +621,7 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
           }
           if (scanned.length) {
             parts.push('Other active local dev ports detected on this machine:\n' + scanned.map((p) =>
-              `Port ${p.port} — ${p.healthy ? 'LIVE (HTTP ' + (p.httpStatus || 'OK') + ')' : 'OPEN (' + (p.httpStatus ? 'HTTP ' + p.httpStatus : 'TCP') + ')'} — ${p.url}`).join('\n'));
+              `Port ${p.port} — ${p.healthy ? 'LIVE (HTTP ' + (p.httpStatus || 'OK') + ')' : (p.httpStatus ? 'OPEN BUT HTTP ' + p.httpStatus + ' (not healthy)' : 'TCP OPEN ONLY (HTTP not verified)')} — ${p.url}`).join('\n'));
           }
           return { text: parts.join('\n\n') };
         }
@@ -806,12 +813,14 @@ function createBuiltinExecutor({ getRoot, homeDir, onOutput, terminal, signal, o
 }
 
 function normalizePermissionPreset(preset) {
-  const p = String(preset || 'Turbo').trim().toLowerCase();
+  const p = String(preset || '').trim().toLowerCase();
   if (p === 'turbo') return 'Turbo';
   if (p === 'auto') return 'Auto';
   if (p === 'request review' || p === 'cautious' || p === 'ask every time' || p === 'ask') return 'Request Review';
   if (p === 'default' || p === 'balanced') return 'Default';
-  return 'Turbo';
+  // Unknown/missing/corrupt preset must NEVER silently become Turbo
+  // (allow-everything). Safest: ask before every tool.
+  return 'Request Review';
 }
 
 function defaultToolPermissionsForPreset(preset) {

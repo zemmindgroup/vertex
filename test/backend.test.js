@@ -25,8 +25,9 @@ function fakeDb(seed = {}) {
         },
         async insertOne(doc) { rows.push({ ...doc }); return { insertedId: rows.length }; },
         async findOne(q) { return rows.find((r) => match(r, q)) || null; },
-        find() {
-          let out = [...rows];
+        async countDocuments(q = {}) { return rows.filter((r) => match(r, q)).length; },
+        find(q = {}) {
+          let out = rows.filter((r) => match(r, q));
           return {
             sort(spec) {
               const [k, dir] = Object.entries(spec)[0];
@@ -69,8 +70,18 @@ test('health + no-db graceful mode', async () => {
     assert.strictEqual(h.ok, true);
     assert.strictEqual(h.db, false);
     assert.strictEqual(h.service, 'vertex-backend');
-    const u = await fetch(base + '/api/update-check?version=0.1.0').then((r) => r.json());
-    assert.strictEqual(u.updateAvailable, false);
+    const uRes = await fetch(base + '/api/update-check?version=0.1.0');
+    const u = await uRes.json();
+    // DB down is a distinguishable failure, never fake "up to date".
+    assert.strictEqual(uRes.status, 503);
+    assert.strictEqual(u.ok, false);
+    assert.strictEqual(u.updateAvailable, null);
+    const lRes = await fetch(base + '/api/latest');
+    const l = await lRes.json();
+    assert.strictEqual(lRes.status, 503);
+    assert.strictEqual(l.ok, false);
+    assert.strictEqual(l.windowsUrl, null);
+    assert.strictEqual(l.macUrl, null);
     const res = await fetch(base + '/api/login', { method: 'POST', body: '{}' });
     assert.strictEqual(res.status, 503);
   });
@@ -222,4 +233,44 @@ test('feedback stores chat/provider/model/email and enriches user from db', asyn
     assert.strictEqual(f.provider, 'Groq');
     assert.strictEqual(f.model, 'llama-3.3-70b');
   });
+});
+
+test('latest: DB up but nothing published gives null URLs, no invented downloads', async () => {
+  await withServer(fakeDb(), async (base) => {
+    const l = await fetch(base + '/api/latest').then((r) => r.json());
+    assert.strictEqual(l.ok, true);
+    assert.strictEqual(l.published, false);
+    assert.strictEqual(l.version, null);
+    assert.strictEqual(l.windowsUrl, null);
+    assert.strictEqual(l.macUrl, null);
+    const u = await fetch(base + '/api/update-check?version=0.1.0').then((r) => r.json());
+    assert.strictEqual(u.updateAvailable, false);
+    assert.strictEqual(u.reason, 'no-update-published');
+  });
+});
+
+test('download source: empty/missing is not counted as website; stats truncation explicit', async () => {
+  process.env.ADMIN_TOKEN = 'test-admin-token';
+  try {
+    const db = fakeDb({
+      downloads: [
+        { source: 'website', at: new Date() },
+        { source: '', at: new Date() },
+        { at: new Date() },
+      ],
+      users: [{ _id: 'u1', email: 'a@b.c', lastSeenAt: new Date() }],
+    });
+    await withServer(db, async (base) => {
+      await post(base, '/api/download', {});
+      await post(base, '/api/download', { source: 'website' });
+      assert.strictEqual(db._data.downloads.at(-2).source, '');
+      const stats = await fetch(base + '/api/stats', { headers: { 'x-admin-token': 'test-admin-token' } }).then((r) => r.json());
+      assert.strictEqual(stats.websiteDownloads, 2); // 1 seeded website + 1 posted website
+      assert.strictEqual(stats.downloads, 2);
+      assert.ok(stats.truncation);
+      assert.strictEqual(stats.truncation.userList.limit, 200);
+      assert.strictEqual(stats.truncation.userList.truncated, false);
+      assert.strictEqual(stats.truncation.usageTallies.truncated, false);
+    });
+  } finally { delete process.env.ADMIN_TOKEN; }
 });

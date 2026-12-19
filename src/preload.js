@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('vertex', {
     minimize: () => ipcRenderer.invoke('win:minimize'),
     maximize: () => ipcRenderer.invoke('win:maximize'),
     close: () => ipcRenderer.invoke('win:close'),
+    quit: () => ipcRenderer.invoke('win:quit'),
     onMaximized: (fn) => ipcRenderer.on('win:maximized', (_e, v) => fn(v)),
   },
   settings: {
@@ -25,6 +26,7 @@ contextBridge.exposeInMainWorld('vertex', {
     google: () => ipcRenderer.invoke('auth:google'),
     githubStart: () => ipcRenderer.invoke('auth:githubStart'),
     githubWait: () => ipcRenderer.invoke('auth:githubWait'),
+    cancel: () => ipcRenderer.invoke('auth:cancel'),
     onBlocked: (fn) => ipcRenderer.on('auth:blocked', (_e, msg) => fn(msg)),
   },
   providers: {
@@ -105,6 +107,7 @@ contextBridge.exposeInMainWorld('vertex', {
     uploadPlugin: () => ipcRenderer.invoke('mcp:uploadPlugin'),
     removeCustom: (id) => ipcRenderer.invoke('mcp:removeCustom', { id }),
     setEnabled: (id, enabled) => ipcRenderer.invoke('mcp:setEnabled', { id, enabled }),
+    setToolEnabled: (id, toolName, enabled) => ipcRenderer.invoke('mcp:setToolEnabled', { id, toolName, enabled }),
     reconnectAll: () => ipcRenderer.invoke('mcp:reconnectAll'),
     connectCardResponse: (cardId, connected) =>
       ipcRenderer.invoke('mcp:connectCardResponse', { cardId, connected }),

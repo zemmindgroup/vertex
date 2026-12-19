@@ -48,10 +48,16 @@ function createStore(userDataDir, safeStorage) {
     getProvidersPublic() {
       const out = {};
       for (const [id, rec] of Object.entries(data.providers)) {
+        const models = Array.isArray(rec.models) ? rec.models : [];
         out[id] = {
-          connected: !!rec.connected,
+          // Zero fetched models can never be "connected", whatever a
+          // stale record claims.
+          connected: !!rec.connected && models.length > 0,
+          validated: !!rec.validatedAt && models.length > 0,
+          validatedAt: rec.validatedAt || null,
+          lastError: rec.lastError || '',
           hasKey: !!rec.keyEnc,
-          models: rec.models || [],
+          models,
           baseUrl: rec.baseUrl || '',
           name: rec.name || '',
         };
@@ -63,6 +69,36 @@ function createStore(userDataDir, safeStorage) {
     saveProvider(id, patch) {
       const rec = { ...(data.providers[id] || {}), ...patch };
       if (patch.key !== undefined) { rec.keyEnc = encryptKey(patch.key); delete rec.key; }
+      // Invariant: no models => not connected (zero models != ok).
+      if (!Array.isArray(rec.models) || !rec.models.length) rec.connected = false;
+      data.providers[id] = rec;
+      save();
+      return rec;
+    },
+    /* Only call after providers.validateProvider/fetchModels really
+       succeeded — this is the one path that marks a provider
+       validated+connected with its real fetched models. */
+    markProviderValidated(id, models, extra = {}) {
+      const list = Array.isArray(models) ? models.filter((m) => m && m.id) : [];
+      if (!list.length) {
+        return this.markProviderFetchFailed(id, new Error('The provider returned no usable models.'));
+      }
+      const rec = {
+        ...(data.providers[id] || {}), ...extra,
+        models: list, connected: true, validatedAt: Date.now(), lastError: '',
+      };
+      if (extra.key !== undefined) { rec.keyEnc = encryptKey(extra.key); delete rec.key; }
+      data.providers[id] = rec;
+      save();
+      return rec;
+    },
+    /* Failed model fetch: stale models must not survive. */
+    markProviderFetchFailed(id, error) {
+      const rec = {
+        ...(data.providers[id] || {}),
+        models: [], connected: false, validatedAt: null,
+        lastError: String((error && error.message) || error || 'Model fetch failed.'),
+      };
       data.providers[id] = rec;
       save();
       return rec;
@@ -86,6 +122,8 @@ function createStore(userDataDir, safeStorage) {
     saveMcp(id, patch) {
       data.mcp = data.mcp || {};
       const rec = { ...(data.mcp[id] || {}), ...patch };
+      if (rec.custom) rec.custom = { ...rec.custom, version: rec.custom.version || '' };
+      if (!Array.isArray(rec.disabledTools)) rec.disabledTools = [];
       if (patch.secret !== undefined) {
         rec.secretEnc = patch.secret ? encryptKey(JSON.stringify(patch.secret)) : '';
         delete rec.secret;
@@ -108,13 +146,23 @@ function createStore(userDataDir, safeStorage) {
     getMcpPublic() {
       const out = {};
       for (const [id, rec] of Object.entries(data.mcp || {})) {
+        const savedTools = Array.isArray(rec.tools) ? rec.tools : [];
         out[id] = {
-          connected: !!rec.connected,
+          // The store only knows what was saved, not what is live.
+          // Live/AI-usable state comes from mcp.status() only.
+          connected: false,
+          live: false,
+          aiUsable: false,
+          savedConnected: !!rec.connected,
           enabled: rec.enabled !== false,
-          tools: rec.tools || [],
-          toolCount: (rec.tools || []).length,
+          tools: [],
+          savedTools,
+          toolCount: 0,
+          savedToolCount: savedTools.length,
+          disabledTools: Array.isArray(rec.disabledTools) ? [...rec.disabledTools] : [],
           hasSecret: !!rec.secretEnc,
-          custom: rec.custom || null,
+          // Never invent a custom version.
+          custom: rec.custom ? { ...rec.custom, version: rec.custom.version || '' } : null,
           lastError: rec.lastError || '',
         };
       }

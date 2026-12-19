@@ -184,6 +184,7 @@ function registerIpc() {
     return win.isMaximized();
   });
   ipcMain.handle('win:close', () => win && win.close());
+  ipcMain.handle('win:quit', () => { isQuitting = true; app.quit(); return true; });
 
   ipcMain.on('login:hasSavedSync', (e) => {
     e.returnValue = !!(store && store.getLogin());
@@ -214,10 +215,13 @@ function registerIpc() {
   ipcMain.handle('update:state', () => ({ state: require('./updater').getState(), version: app.getVersion() }));
   ipcMain.handle('account:delete', async () => {
     const login = store.getLogin() || {};
-    try { await telemetry.deleteAccount({ email: login.email || '', userId: login.id || login.email || '' }); } catch {}
+    const res = await telemetry.deleteAccount({ email: login.email || '', userId: login.id || login.email || '' });
+    if (!res || res.ok === false) {
+      throw new Error((res && res.error) || 'Could not delete your account on the Vertex server. Nothing was deleted; check your internet connection and try again.');
+    }
     store.clearAll();
     try { require('fs').rmSync(require('path').join(app.getPath('userData'), 'vertex-chats.json'), { force: true }); } catch {}
-    return true;
+    return { ok: true };
   });
   ipcMain.handle('login:set', (_e, value) => { store.setLogin(value || null); return true; });
   ipcMain.handle('auth:google', async () => {
@@ -235,9 +239,21 @@ function registerIpc() {
     store.setLogin(profile);
     return profile;
   });
+  // Cancel a pending Google/GitHub login: closes its loopback listener
+  // and rejects the waiting auth call with a clear cancelled error, so
+  // the login screen can never stay stuck. Returns true if one was pending.
+  ipcMain.handle('auth:cancel', () => authApi.cancelLogin());
 
-  ipcMain.handle('providers:saveKey', (_e, { id, key, baseUrl, name }) => {
-    store.saveProvider(id, { key: key || '', baseUrl: baseUrl || '', name: name || '', connected: true });
+  ipcMain.handle('providers:saveKey', async (_e, { id, key, baseUrl, name }) => {
+    const useKey = key || store.getProviderKey(id);
+    // Never mark connected unvalidated: real fetch first, save only on success.
+    const { models } = await providersApi.validateProvider(providerConfig(id, { baseUrl }), useKey);
+    store.saveProvider(id, { key: useKey || '', baseUrl: baseUrl || '', name: name || '', connected: true });
+    const prev = store.getProviderRecord(id).models || [];
+    const merged = models.map((m) => ({ ...m, on: prev.some((x) => x.id === m.id && x.on) }));
+    if (merged.length && !merged.some((m) => m.on)) merged[0].on = true;
+    if (store.markProviderValidated) store.markProviderValidated(id, merged);
+    else store.saveProvider(id, { models: merged, connected: true });
     return store.getProvidersPublic()[id];
   });
   ipcMain.handle('providers:disconnect', (_e, { id }) => {
@@ -251,21 +267,14 @@ function registerIpc() {
   ipcMain.handle('providers:test', async (_e, { id, key, baseUrl }) => {
     const useKey = key || store.getProviderKey(id);
     if (id !== 'ollama' && !useKey) throw new Error('Paste an API key first.');
-    const models = await providersApi.fetchModels(providerConfig(id, { baseUrl }), useKey);
-    return { ok: true, modelCount: models.length, models };
+    const res = await providersApi.validateProvider(providerConfig(id, { baseUrl }), useKey);
+    return { ok: true, modelCount: res.modelCount, models: res.models };
   });
   ipcMain.handle('providers:fetchModels', async (_e, { id, baseUrl }) => {
     const key = store.getProviderKey(id);
     if (id !== 'ollama' && !key) throw new Error('Connect this provider first, then fetch its models.');
-    const models = await providersApi.fetchModels(providerConfig(id, { baseUrl }), key);
-    const prev = store.getProviderRecord(id).models || [];
-    const merged = models.map((m) => ({
-      ...m,
-      on: prev.some((p) => p.id === m.id && p.on),
-    }));
-    if (merged.length && !merged.some((m) => m.on)) merged[0].on = true;
-    store.saveProvider(id, { models: merged, connected: true });
-    return merged;
+    // Failure clears stale models + connected (fetchModelsAndStore).
+    return providersApi.fetchModelsAndStore(store, providerConfig(id, { baseUrl }), key);
   });
 
   ipcMain.handle('chat:cancel', (_e, { requestId } = {}) => {
@@ -336,6 +345,12 @@ function registerIpc() {
     // Omit boilerplate plan_tasks from LLM tool list — Vertex Activity timeline already shows real live steps cleanly.
     const tools = [...BUILTIN_TOOLS.filter((t) => t.name !== 'plan_tasks'), ...mcpTools];
     if (!providersApi.supportsTools(providerConfig(providerId))) {
+      if (tools.length && win && !win.isDestroyed()) {
+        win.webContents.send('chat:step', {
+          status: 'error', serverId: 'vertex', toolName: 'tools_unsupported',
+          detail: providersApi.toolSupport(providerConfig(providerId)).reason,
+        });
+      }
       return providersApi.chat(providerConfig(providerId), key, modelId, messages, fetch, signal);
     }
     const { isServerCommand } = require('./terminal');
@@ -727,6 +742,11 @@ function registerIpc() {
     if (win && !win.isDestroyed()) win.webContents.send('mcp:statusChanged', st);
     return st;
   });
+  ipcMain.handle('mcp:setToolEnabled', (_e, { id, toolName, enabled }) => {
+    const st = mcp.setToolEnabled(id, toolName, !!enabled);
+    if (win && !win.isDestroyed()) win.webContents.send('mcp:statusChanged', st);
+    return st;
+  });
   ipcMain.handle('mcp:reconnectAll', () => mcp.reconnectAll());
   ipcMain.handle('mcp:approvalResponse', (_e, { requestId, approved }) => {
     const waiter = approvalWaiters.get(requestId);
@@ -744,7 +764,21 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => showMainWindow());
+  app.on('second-instance', (_event, argv, workingDirectory) => {
+    showMainWindow();
+    // "Open with Vertex" %1 path from the second launch; ignore update flags.
+    const args = (argv || []).slice(1).filter((a) => a && !a.startsWith('-'));
+    const target = args[args.length - 1];
+    if (target && store) {
+      try {
+        const fs2 = require('fs');
+        const resolved = path.isAbsolute(target) ? target : path.join(workingDirectory || process.cwd(), target);
+        const dir = fs2.statSync(resolved).isDirectory() ? resolved : path.dirname(resolved);
+        store.setProjectPath(dir);
+        if (win && !win.isDestroyed()) win.webContents.send('project:opened', { path: dir });
+      } catch { /* path gone: just focus the existing window */ }
+    }
+  });
 }
 
 app.whenReady().then(() => {

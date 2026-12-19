@@ -34,8 +34,15 @@ jobs:
           CID: ${{ secrets.VERTEX_GOOGLE_CLIENT_ID }}
           CSECRET: ${{ secrets.VERTEX_GOOGLE_CLIENT_SECRET }}
         run: |
-          $cfg = @{ installed = @{ client_id = $env:CID; client_secret = $env:CSECRET } } | ConvertTo-Json
+          # Fail the build instead of shipping a Vertex whose Google
+          # sign-in silently does nothing because a secret was empty.
+          if ([string]::IsNullOrWhiteSpace($env:CID)) { Write-Error 'VERTEX_GOOGLE_CLIENT_ID secret is empty or missing. Add it in GitHub repo Settings > Secrets and variables > Actions, then re-run.'; exit 1 }
+          if ([string]::IsNullOrWhiteSpace($env:CSECRET)) { Write-Error 'VERTEX_GOOGLE_CLIENT_SECRET secret is empty or missing. Add it in GitHub repo Settings > Secrets and variables > Actions, then re-run.'; exit 1 }
+          $cfg = @{ installed = @{ client_id = $env:CID.Trim(); client_secret = $env:CSECRET.Trim() } } | ConvertTo-Json
           Set-Content -Path src/google-oauth.json -Value $cfg
+          $check = Get-Content src/google-oauth.json -Raw | ConvertFrom-Json
+          if ([string]::IsNullOrWhiteSpace($check.installed.client_id) -or [string]::IsNullOrWhiteSpace($check.installed.client_secret)) { Write-Error 'src/google-oauth.json was written with an empty Google client ID or secret.'; exit 1 }
+          Write-Host 'Google OAuth config present.'
       - name: Test
         run: npm test
       - name: Build VertexInstaller.exe
@@ -87,7 +94,13 @@ jobs:
           CID: ${{ secrets.VERTEX_GOOGLE_CLIENT_ID }}
           CSECRET: ${{ secrets.VERTEX_GOOGLE_CLIENT_SECRET }}
         run: |
-          python3 -c "import json,os;json.dump({'installed':{'client_id':os.environ['CID'],'client_secret':os.environ['CSECRET']}},open('src/google-oauth.json','w'))"
+          # Fail the build instead of shipping a Vertex whose Google
+          # sign-in silently does nothing because a secret was empty.
+          if [ -z "$(printf %s "$CID" | tr -d '[:space:]')" ]; then echo "::error::VERTEX_GOOGLE_CLIENT_ID secret is empty or missing. Add it in GitHub repo Settings > Secrets and variables > Actions, then re-run."; exit 1; fi
+          if [ -z "$(printf %s "$CSECRET" | tr -d '[:space:]')" ]; then echo "::error::VERTEX_GOOGLE_CLIENT_SECRET secret is empty or missing. Add it in GitHub repo Settings > Secrets and variables > Actions, then re-run."; exit 1; fi
+          python3 -c "import json,os;json.dump({'installed':{'client_id':os.environ['CID'].strip(),'client_secret':os.environ['CSECRET'].strip()}},open('src/google-oauth.json','w'))"
+          python3 -c "import json,sys;c=json.load(open('src/google-oauth.json'))['installed'];sys.exit(0 if c.get('client_id','').strip() and c.get('client_secret','').strip() else 'src/google-oauth.json was written with an empty Google client ID or secret.')"
+          echo "Google OAuth config present."
       - name: Test
         run: npm test
       - name: Build Vertex.dmg (universal, native Mac controls)

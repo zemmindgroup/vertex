@@ -264,3 +264,15 @@ s.listen(reqPort, '127.0.0.1', () => { console.log('Local: http://127.0.0.1:' + 
     await term.stopServer();
   }
 });
+
+test('unknown/missing permission preset never defaults to Turbo', () => {
+  const { normalizePermissionPreset } = require('../src/agent-tools');
+  assert.equal(normalizePermissionPreset(undefined), 'Request Review');
+  assert.equal(normalizePermissionPreset(''), 'Request Review');
+  assert.equal(normalizePermissionPreset('garbage'), 'Request Review');
+  assert.equal(normalizePermissionPreset('Turbo'), 'Turbo');
+  const edit = BUILTIN_TOOLS.find((t) => t.name === 'edit_file');
+  assert.equal(resolveToolPermission(edit, {}), 'ask');
+  assert.equal(resolveToolPermission(edit, { preset: 'whatever' }), 'ask');
+  assert.deepEqual(defaultToolPermissionsForPreset('whatever'), { read: 'Ask', edit: 'Ask', term: 'Ask', del: 'Ask' });
+});
