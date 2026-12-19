@@ -12,7 +12,7 @@
  * tools/list succeed against the real server. Tokens / connection
  * strings are stored encrypted via the store, never hardcoded.
  */
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const http = require('http');
 const { listenLoopback } = require('./loopback');
 const crypto = require('crypto');
@@ -517,7 +517,12 @@ class StdioClient {
         // proc is cmd.exe; killing only it orphans npx/node (and a
         // half-finished Puppeteer Chrome download keeps running and
         // locks the npx cache, so the next connect also hangs).
-        spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
+        // Synchronous: callers (plugin remove) delete the server's
+        // folder right after close(), and Windows cannot delete a
+        // directory that is still a running process's cwd — an async
+        // taskkill raced that delete and left the files behind.
+        spawnSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'],
+          { windowsHide: true, timeout: 10000 });
       } else {
         proc.kill();
       }

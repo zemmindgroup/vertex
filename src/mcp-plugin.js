@@ -523,7 +523,10 @@ function installPlugin({ filePath, dataDir }) {
 function removePluginFiles(dataDir, id) {
   if (!id || /[/\\]|\.\./.test(id)) return;
   try {
-    fs.rmSync(path.join(dataDir, 'mcp-plugins', id), { recursive: true, force: true });
+    // maxRetries covers Windows briefly holding file handles after
+    // the plugin process is killed.
+    fs.rmSync(path.join(dataDir, 'mcp-plugins', id),
+      { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   } catch { /* noop */ }
 }
 
