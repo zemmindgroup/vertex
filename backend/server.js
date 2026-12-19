@@ -139,7 +139,10 @@ async function handleRequest(req, res, getDb) {
         if (!db) return send(res, 503, { error: 'database not configured' });
         const count = async (c, q) => { try { return await db.collection(c).countDocuments(q || {}); } catch { return 0; } };
         const users = await count('users');
-        const downloads = await count('downloads') + await count('usage_events', { type: { $in: ['download', 'install', 'first_run'] } });
+        const websiteDownloadQuery = { $or: [{ source: 'website' }, { source: { $exists: false } }, { source: '' }] };
+        const downloads = await count('downloads', websiteDownloadQuery);
+        const websiteDownloads = downloads;
+        const appInstalls = await count('usage_events', { type: { $in: ['download', 'install', 'first_run'] } });
         const usageEvents = await count('usage_events');
         const feedbackGood = await count('feedback', { rating: 'good' });
         const feedbackBad = await count('feedback', { rating: 'bad' });
@@ -151,9 +154,9 @@ async function handleRequest(req, res, getDb) {
         const events = await db.collection('usage_events').find({}).sort({ at: -1 }).limit(2000).toArray().catch(()=>[]);
         const tally=(k)=>{const m={};for(const e of events){const v=e[k];if(v)m[v]=(m[v]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count).slice(0,20)};
         const contact = await db.collection('contact_inquiries').find({}).sort({ at: -1 }).limit(50).toArray().then(r=>r.map(c=>({name:c.name||'',email:c.email||'',subject:c.subject||'',message:c.message||'',at:c.at}))).catch(()=>[]);
-        const recentDownloads = await db.collection('downloads').find({}).sort({ at: -1 }).limit(20).toArray().then(r=>r.map(d=>({appVersion:d.appVersion||'',os:d.os||'',source:d.source||'',at:d.at}))).catch(()=>[]);
+        const recentDownloads = await db.collection('downloads').find(websiteDownloadQuery).sort({ at: -1 }).limit(20).toArray().then(r=>r.map(d=>({appVersion:d.appVersion||'',os:d.os||'',source:d.source||'',at:d.at}))).catch(()=>[]);
         const adminUsers=can(ctx,'manage_admins')?await db.collection('admin_users').find({}).sort({createdAt:1}).limit(100).toArray().then(r=>r.map(publicAdmin)).catch(()=>[]):[];
-        return send(res, 200, { ok: true, me:ctx, adminUsers, users, downloads, usageEvents, userList, providers:tally('provider'), models:tally('model'), mcps:(()=>{const seen=new Set(),m={};for(const e of events){if(!e.mcp||(e.type!=='mcp_connect'&&e.type!=='mcp'))continue;const acct=String(e.email||e.userId||'');if(!acct)continue;const k=acct+'|'+e.mcp;if(seen.has(k))continue;seen.add(k);m[e.mcp]=(m[e.mcp]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count).slice(0,20)})(), tools:tally('tool'), contact, recentDownloads, feedback: { good: feedbackGood, bad: feedbackBad, recent: recentFeedback }, latestUpdate: latest ? { version: latest.version, downloadUrl: latest.downloadUrl, windowsUrl:latest.windowsUrl||latest.downloadUrl, macUrl:latest.macUrl||'', windowsFileName:latest.windowsFileName||'VertexInstaller.exe', macFileName:latest.macFileName||'Vertex.dmg', releaseNotes:latest.releaseNotes||'', mandatory: !!latest.mandatory, releaseDate:latest.releaseDate||null } : null });
+        return send(res, 200, { ok: true, me:ctx, adminUsers, users, downloads, websiteDownloads, appInstalls, usageEvents, userList, providers:tally('provider'), models:tally('model'), mcps:(()=>{const seen=new Set(),m={};for(const e of events){if(!e.mcp||(e.type!=='mcp_connect'&&e.type!=='mcp'))continue;const acct=String(e.email||e.userId||'');if(!acct)continue;const k=acct+'|'+e.mcp;if(seen.has(k))continue;seen.add(k);m[e.mcp]=(m[e.mcp]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count).slice(0,20)})(), tools:tally('tool'), contact, recentDownloads, feedback: { good: feedbackGood, bad: feedbackBad, recent: recentFeedback }, latestUpdate: latest ? { version: latest.version, downloadUrl: latest.downloadUrl, windowsUrl:latest.windowsUrl||latest.downloadUrl, macUrl:latest.macUrl||'', windowsFileName:latest.windowsFileName||'VertexInstaller.exe', macFileName:latest.macFileName||'Vertex.dmg', releaseNotes:latest.releaseNotes||'', mandatory: !!latest.mandatory, releaseDate:latest.releaseDate||null } : null });
       }
 
       if (url.pathname === '/api/github/status' && req.method === 'GET') return send(res, 200, { configured: !!process.env.VERTEX_GITHUB_CLIENT_SECRET });
@@ -260,7 +263,7 @@ async function handleRequest(req, res, getDb) {
         return send(res, 200, { ok: true });
       }
       if (url.pathname === '/api/download') {
-        await db.collection('downloads').insertOne({ appVersion: data.appVersion || '', os: data.os || '', source: String(data.source || 'website').slice(0, 40), at: new Date() });
+        await db.collection('downloads').insertOne({ appVersion: data.appVersion || '', os: data.os || '', source: String(data.source || 'website').trim().toLowerCase().slice(0, 40) || 'website', at: new Date() });
         return send(res, 200, { ok: true });
       }
 
