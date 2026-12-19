@@ -101,6 +101,8 @@ contextBridge.exposeInMainWorld('vertex', {
     listTools: (id) => ipcRenderer.invoke('mcp:listTools', { id }),
     status: () => ipcRenderer.invoke('mcp:status'),
     addCustom: (id, custom, secret) => ipcRenderer.invoke('mcp:addCustom', { id, custom, secret }),
+    uploadPlugin: () => ipcRenderer.invoke('mcp:uploadPlugin'),
+    removeCustom: (id) => ipcRenderer.invoke('mcp:removeCustom', { id }),
     setEnabled: (id, enabled) => ipcRenderer.invoke('mcp:setEnabled', { id, enabled }),
     reconnectAll: () => ipcRenderer.invoke('mcp:reconnectAll'),
     connectCardResponse: (cardId, connected) =>

@@ -690,9 +690,33 @@ function registerIpc() {
       const r = await mcp.connect(id, { secret }); reportMcpConnect(id); return r;
     } catch (e) {
       if (e.needsSecret) return { needsSecret: e.needsSecret, error: e.message };
-      throw e;
+      const { explainMcpError } = require('./mcp-plugin');
+      return { ok: false, error: explainMcpError(e, custom && custom.name) };
     }
   });
+  // Upload a custom MCP plugin file: validate, install, real connect
+  // test. Returns a structured result (never throws) so the renderer
+  // can show exactly what is wrong and how to fix it.
+  ipcMain.handle('mcp:uploadPlugin', async () => {
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Upload custom MCP plugin',
+      properties: ['openFile'],
+      filters: [
+        { name: 'MCP plugin (.zip, .js, .mjs, .cjs, .py, .json)', extensions: ['zip', 'js', 'mjs', 'cjs', 'py', 'json'] },
+        { name: 'All files', extensions: ['*'] },
+      ],
+    });
+    if (res.canceled || !res.filePaths[0]) return { ok: false, cancelled: true };
+    try {
+      const r = await mcp.uploadPlugin(res.filePaths[0]);
+      reportMcpConnect(r.id);
+      return r;
+    } catch (e) {
+      const { explainMcpError } = require('./mcp-plugin');
+      return { ok: false, error: e.explained || explainMcpError(e) };
+    }
+  });
+  ipcMain.handle('mcp:removeCustom', (_e, { id }) => mcp.removeCustom(id));
   ipcMain.handle('mcp:setEnabled', (_e, { id, enabled }) => {
     store.saveMcp(id, { enabled: !!enabled });
     const st = mcp.status();

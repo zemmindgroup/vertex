@@ -26,7 +26,7 @@ test('catalog: remote & free OAuth servers map to real endpoints, unknown stays 
   assert.equal(M.catalogEntry('stripe', ctx).url, 'https://mcp.stripe.com');
   assert.equal(M.catalogEntry('does-not-exist', ctx), null);
   // Mock/guessed endpoints removed: no catalog entry, cannot be connected.
-  for (const mock of ['hostinger', 'wisprflow', 'railway', 'cpanel', 'looker']) {
+  for (const mock of ['wisprflow', 'railway', 'cpanel', 'looker']) {
     assert.equal(M.catalogEntry(mock, ctx), null, mock);
   }
   // Every MCP shown in Marketplace/Settings must have a real definition.
@@ -314,4 +314,219 @@ test('chat/project delete asks with confirmation popup', () => {
   assert.ok(adapter.includes("'Delete project?'"));
   assert.ok(adapter.includes('window.__vertexConfirm('));
   assert.ok(!adapter.includes("window.confirm('Delete conversation"));
+});
+
+/* ---------------- custom MCP plugin upload ---------------- */
+const PLUGIN = require('../src/mcp-plugin');
+const FAKE_SERVER = `
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf('\\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\\n');
+      if (msg.method === 'initialize') reply({ protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'my-plugin', version: '1.0.0' } });
+      else if (msg.method === 'tools/list') reply({ tools: [{ name: 'hello', description: 'Say hello', inputSchema: { type: 'object', properties: {} } }] });
+      else if (msg.method === 'tools/call') reply({ content: [{ type: 'text', text: 'hello from plugin' }] });
+    }
+  });
+`;
+function makeZip(entries) {
+  // Minimal stored-entry zip writer for tests.
+  const crcTable = [];
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(entries)) {
+    const data = Buffer.from(content);
+    const nameBuf = Buffer.from(name);
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, data);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const centralSize = centrals.reduce((a, b) => a + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(Object.keys(entries).length, 8);
+  eocd.writeUInt16LE(Object.keys(entries).length, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, ...centrals, eocd]);
+}
+function pluginMgr() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-plugin-'));
+  const store = createStore(dir, null);
+  const mgr = M.createMcpManager({ store, openExternal: () => {}, homeDir: dir, dataDir: dir });
+  return { dir, store, mgr };
+}
+
+test('plugin upload: valid .js MCP server validates, connects, tools usable, remove cleans up', async () => {
+  const { dir, store, mgr } = pluginMgr();
+  const file = path.join(dir, 'my-hello-mcp.js');
+  fs.writeFileSync(file, FAKE_SERVER);
+  const res = await mgr.uploadPlugin(file);
+  assert.equal(res.ok, true);
+  assert.equal(res.toolCount, 1);
+  assert.deepEqual(res.tools, ['hello']);
+  assert.equal(mgr.status()[res.id].connected, true);
+  assert.equal(store.getMcpRecord(res.id).custom.type, 'plugin');
+  const call = await mgr.callTool(`mcp__${res.id}__hello`, {});
+  assert.equal(call.text, 'hello from plugin');
+  const pluginDir = path.join(dir, 'mcp-plugins', res.id);
+  assert.ok(fs.existsSync(path.join(pluginDir, 'server.js')));
+  mgr.removeCustom(res.id);
+  assert.equal(fs.existsSync(pluginDir), false);
+  assert.equal(store.getMcpRecord(res.id).custom, undefined);
+});
+
+test('plugin upload: non-MCP file and unsupported type fail with clear errors, nothing kept', async () => {
+  const { dir, mgr } = pluginMgr();
+  const bad = path.join(dir, 'random.js');
+  fs.writeFileSync(bad, 'console.log("just a script");\n');
+  await assert.rejects(() => mgr.uploadPlugin(bad), (e) => {
+    assert.equal(e.code, 'NOT_AN_MCP_SERVER');
+    assert.match(e.explained.message, /does not look like an MCP server/);
+    assert.match(e.explained.hint, /MCP SDK/);
+    return true;
+  });
+  const exe = path.join(dir, 'plugin.exe');
+  fs.writeFileSync(exe, 'MZ fake');
+  await assert.rejects(() => mgr.uploadPlugin(exe), (e) => e.code === 'UNSUPPORTED_TYPE');
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'mcp-plugins')), []);
+});
+
+test('plugin upload: server with no tools is rejected and removed, not fake-connected', async () => {
+  const { dir, store, mgr } = pluginMgr();
+  const file = path.join(dir, 'empty-mcp.js');
+  fs.writeFileSync(file, FAKE_SERVER.replace(
+    "reply({ tools: [{ name: 'hello', description: 'Say hello', inputSchema: { type: 'object', properties: {} } }] })",
+    'reply({ tools: [] })'));
+  await assert.rejects(() => mgr.uploadPlugin(file), (e) => {
+    assert.equal(e.code, 'NO_TOOLS');
+    assert.match(e.explained.hint, /at least one tool/);
+    return true;
+  });
+  assert.deepEqual(Object.keys(store.getMcpRecords()), []);
+});
+
+test('plugin upload: .json mcpServers config connects; bad configs explain the problem', async () => {
+  const { dir, mgr } = pluginMgr();
+  const serverFile = path.join(dir, 'cfg-server.js');
+  fs.writeFileSync(serverFile, FAKE_SERVER);
+  const cfg = path.join(dir, 'my-config.json');
+  fs.writeFileSync(cfg, JSON.stringify({
+    mcpServers: { 'Config MCP': { command: process.execPath, args: [serverFile], env: { API_KEY: 'secret-value' } } },
+  }));
+  const res = await mgr.uploadPlugin(cfg);
+  assert.equal(res.name, 'Config MCP');
+  assert.equal(res.toolCount, 1);
+  // Env secret is encrypted in the secret store, not in the public record.
+  const rec = JSON.stringify(mgr.status()[res.id]);
+  assert.equal(rec.includes('secret-value'), false);
+  mgr.removeCustom(res.id);
+
+  const multi = path.join(dir, 'multi.json');
+  fs.writeFileSync(multi, JSON.stringify({ mcpServers: { a: { url: 'https://a.example.com/mcp' }, b: { url: 'https://b.example.com/mcp' } } }));
+  await assert.rejects(() => mgr.uploadPlugin(multi), (e) => /contains 2 servers/.test(e.message));
+  const broken = path.join(dir, 'broken.json');
+  fs.writeFileSync(broken, '{ not json');
+  await assert.rejects(() => mgr.uploadPlugin(broken), (e) => e.code === 'BAD_JSON');
+  const noCmd = path.join(dir, 'nocmd.json');
+  fs.writeFileSync(noCmd, JSON.stringify({ name: 'Nothing' }));
+  await assert.rejects(() => mgr.uploadPlugin(noCmd), (e) => /neither "command" nor "url"/.test(e.message));
+});
+
+test('plugin upload: .zip package with package.json connects; missing deps/entry/traversal explained', async () => {
+  const { dir, mgr } = pluginMgr();
+  const good = path.join(dir, 'hello-plugin.zip');
+  fs.writeFileSync(good, makeZip({
+    'package.json': JSON.stringify({ name: 'hello-plugin', version: '2.0.0', main: 'server.js', description: 'Hello tools' }),
+    'server.js': FAKE_SERVER,
+  }));
+  const res = await mgr.uploadPlugin(good);
+  assert.equal(res.name, 'hello-plugin');
+  assert.equal(res.version, '2.0.0');
+  assert.equal(res.toolCount, 1);
+  mgr.removeCustom(res.id);
+
+  const deps = path.join(dir, 'deps-plugin.zip');
+  fs.writeFileSync(deps, makeZip({
+    'package.json': JSON.stringify({ name: 'deps-plugin', main: 'server.js', dependencies: { 'left-pad': '^1.0.0' } }),
+    'server.js': FAKE_SERVER,
+  }));
+  await assert.rejects(() => mgr.uploadPlugin(deps), (e) => {
+    assert.equal(e.code, 'DEPS_MISSING');
+    assert.match(e.explained.hint, /node_modules/);
+    return true;
+  });
+
+  const noEntry = path.join(dir, 'no-entry.zip');
+  fs.writeFileSync(noEntry, makeZip({ 'readme.txt': 'hello' }));
+  await assert.rejects(() => mgr.uploadPlugin(noEntry), (e) => e.code === 'ENTRY_NOT_FOUND');
+
+  const evil = path.join(dir, 'evil.zip');
+  fs.writeFileSync(evil, makeZip({ '../evil.js': FAKE_SERVER }));
+  await assert.rejects(() => mgr.uploadPlugin(evil), (e) => e.code === 'UNSAFE_ZIP');
+  assert.equal(fs.existsSync(path.join(dir, 'evil.js')), false);
+});
+
+test('plugin upload UI + real MCP links are wired', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+  const adapter = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'adapter.js'), 'utf8');
+  const preload = fs.readFileSync(path.join(__dirname, '..', 'src', 'preload.js'), 'utf8');
+  assert.ok(html.includes('id="mcpUploadPlugin"'));
+  assert.ok(html.includes('Upload custom MCP plugin'));
+  assert.ok(html.includes('Upload plugin'));
+  assert.ok(preload.includes('uploadPlugin'));
+  assert.ok(adapter.includes('REAL_MCP_LINKS'));
+  assert.ok(adapter.includes('uploadMcpPlugin'));
+  // Invented Google server URLs from the design catalog are overridden.
+  assert.ok(!adapter.includes('https://mcp.googleapis.com/'));
+  for (const id of M.FREE_MCP_IDS) {
+    assert.ok(adapter.includes(`${id}: { developer:`), id + ' has real links');
+  }
+  // Current official endpoints.
+  assert.equal(M.REMOTE.atlassian, 'https://mcp.atlassian.com/v2/mcp');
+  assert.equal(M.REMOTE.netlify, 'https://mcp.netlify.com/mcp');
+  // Hostinger: official remote MCP, browser OAuth (verified live:
+  // 401 + resource metadata + dynamic registration endpoint).
+  assert.equal(M.REMOTE.hostinger, 'https://mcp.hostinger.com');
+  assert.ok(M.FREE_MCP_IDS.includes('hostinger'));
+  assert.equal(M.catalogEntry('hostinger', ctx).url, 'https://mcp.hostinger.com');
+  assert.ok(adapter.includes('hostinger: { developer:'));
+  assert.ok(html.includes('marketItem("hostinger"'));
+  assert.ok(!html.includes('https://mcp.hostinger.com/mcp')); // guessed path removed
+  assert.deepEqual(M.splitCommand('npx -y "my server" --flag'), ['npx', '-y', 'my server', '--flag']);
+  assert.equal(PLUGIN.explainMcpError(new Error('MCP initialize timed out after 30s'), 'X').code, 'NO_RESPONSE');
 });

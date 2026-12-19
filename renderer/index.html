@@ -2426,10 +2426,10 @@ marketItem("aiven","Aiven","Data & Databases","aiven","",
 extMeta("wisprflow",{server:"wispr-flow"});
 /* Hosting providers — Vertex's own hosting shelf in Cloud Hosting & Deployment */
 marketItem("hostinger","Hostinger","Cloud Hosting & Deployment","hostinger","#673DE6",
- "Manage Hostinger websites, domains, databases, email and VPS from Vertex — check hosting status, deploy updates and fix DNS without opening hPanel.",
- "Websites, domains and VPS in hPanel.",["list_websites","deploy_website","manage_dns","check_hosting_status"],
- ["Deploy my site to Hostinger","Point my domain to this server","Why is my Hostinger site slow?"],
- "Hostinger","https://www.hostinger.com","","https://mcp.hostinger.com/mcp");
+ "Manage Hostinger websites, domains, DNS, databases, email and VPS from Vertex — sign in with your Hostinger account in the browser, no API key needed.",
+ "Websites, domains and VPS in hPanel.",["search","execute","multi-execute"],
+ ["List my Hostinger websites","Point my domain to this server","Check my hosting status"],
+ "Hostinger","https://docs.hostinger.com/hostinger-connector/manual-configuration","https://github.com/hostinger/mcp","https://mcp.hostinger.com");
 marketItem("namecheap","Namecheap","Cloud Hosting & Deployment","namecheap","#DE3723",
  "Search, register and renew domains, manage DNS records and SSL certificates, and check Namecheap hosting from Vertex.",
  "Domains, DNS and SSL.",["search_domain","list_domains","update_dns","check_ssl"],
@@ -2787,7 +2787,7 @@ function custInstalledHTML(){
     return '<div class="cust-sec-head"><h3 data-cust-collapse="'+key+'" role="button" tabindex="0" aria-expanded="'+custState.open[key]+'">'+title
      +' <span class="cust-count">'+count+'</span><span class="ms" style="color:var(--faint);font-size:1.1429rem">'+(custState.open[key]?"expand_more":"chevron_right")+'</span></h3><span class="sp"></span>'+(extra||"")+'</div>';
   }
-  var html=head("plugins","Plugins",installed.length,'<button class="btn" id="custCreatePlugin"><span class="ms">add</span>Create</button>');
+  var html=head("plugins","Plugins",installed.length,'<button class="btn" id="custCreatePlugin"><span class="ms">upload</span>Upload plugin</button>');
   if(custState.open.plugins){
     html+=shown.length?'<div class="cust-grid">'+shown.map(function(e,i){
       return '<div class="cust-item" data-cust-open="'+e.id+'" role="button" tabindex="0" aria-label="'+esc(e.name)+' details" style="animation-delay:'+Math.min(i,14)*35+'ms">'+brandIconHTML(e)
@@ -3095,7 +3095,12 @@ function pageMCP(){
    +'<button class="btn" id="mcpTest"><span class="ms">network_check</span>Test connection</button>'
    +'<button class="btn btn-accent" id="mcpAdd"><span class="ms">add</span>Add server</button>'
    +'<span class="mcp-status" id="mcpTestStatus">'+(mcpState.tested?'<span class="mcp-dot on"></span>Connection test passed':"")+'</span>'
-   +'</div></div></div>';
+   +'</div></div></div>'
+   +'<div class="set-sec">Upload custom MCP plugin</div>'
+   +'<div class="card"><p style="margin:0 0 6px;line-height:1.55">Upload your own MCP plugin file. Vertex checks it first, then runs a real connection test: if it is a working MCP server it connects and its tools become available; if not, Vertex shows exactly what is wrong and how to fix it.</p>'
+   +'<p style="margin:0 0 14px;opacity:.75;line-height:1.55">Supported: <b>.zip</b> package (vertex-mcp.json manifest, package.json, or server.js/main.py inside), single <b>.js / .mjs / .cjs / .py</b> server file, or <b>.json</b> config (mcpServers format). Max 50 MB. Only upload plugins you trust — a plugin runs on your computer.</p>'
+   +'<button class="btn btn-accent" id="mcpUploadPlugin"><span class="ms">upload</span>Upload plugin file</button>'
+   +'<div id="mcpUploadStatus" aria-live="polite"></div></div>';
 }
 function refreshMCPList(){
   var list=$("#mcpList");if(!list)return;

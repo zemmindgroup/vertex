@@ -95,6 +95,11 @@ function createStore(userDataDir, safeStorage) {
       save();
       return rec;
     },
+    deleteMcp(id) {
+      if (data.mcp) delete data.mcp[id];
+      delete data.mcpConnected[id];
+      save();
+    },
     getMcpSecret(id) {
       const enc = (data.mcp || {})[id]?.secretEnc || '';
       if (!enc) return null;

@@ -18,6 +18,7 @@ const { listenLoopback } = require('./loopback');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { installPlugin, removePluginFiles, explainMcpError, PluginError } = require('./mcp-plugin');
 
 const PROTOCOL_VERSION = '2025-03-26';
 const CLIENT_INFO = { name: 'Vertex', version: '0.1.0' };
@@ -54,6 +55,7 @@ const FREE_MCP_IDS = [
   'googleslides',
   'googletasks',
   'googlecontacts',
+  'hostinger',
 ];
 
 /* ------------------------------------------------------------------ */
@@ -73,10 +75,12 @@ const REMOTE = {
   vercel: 'https://mcp.vercel.com',
   cloudflare: 'https://mcp.cloudflare.com/mcp',
   supabase: 'https://mcp.supabase.com/mcp',
-  atlassian: 'https://mcp.atlassian.com/v1/mcp',
-  jira: 'https://mcp.atlassian.com/v1/mcp',
+  atlassian: 'https://mcp.atlassian.com/v2/mcp',
+  jira: 'https://mcp.atlassian.com/v2/mcp',
   canva: 'https://mcp.canva.com/mcp',
-  netlify: 'https://netlify-mcp.netlify.app/mcp',
+  netlify: 'https://mcp.netlify.com/mcp',
+  // Official Hostinger remote MCP: browser OAuth sign-in, no API key.
+  hostinger: 'https://mcp.hostinger.com',
 };
 
 /* Google Workspace official remote MCP servers (GA 2026-11-24).
@@ -226,6 +230,7 @@ class StdioClient {
     this.pending = new Map();
     this.buffer = '';
     this.stderrTail = '';
+    this.badStdout = '';
     this.proc = null;
   }
 
@@ -256,11 +261,15 @@ class StdioClient {
     });
     this.proc.on('error', (err) => this.failAll(new Error(
       `Could not start MCP server (${cmd}): ${err.message}. ` +
-      (cmd === 'npx' ? 'Node.js must be installed on this computer.' : ''))));
+      (cmd === 'npx' ? 'Node.js must be installed on this computer.'
+        : /python/i.test(cmd) ? 'Python must be installed on this computer and available as "' + cmd + '".'
+        : ''))));
     this.proc.on('exit', (code) => {
+      const tail = this.stderrTail.trim().split('\n').slice(-3).join(' ');
       this.failAll(new Error(
-        `MCP server exited (code ${code}).` +
-        (this.stderrTail ? ' ' + this.stderrTail.trim().split('\n').slice(-3).join(' ') : '')));
+        `MCP server exited (code ${code}) before finishing the connection.` +
+        (tail ? ' ' + tail : '') +
+        (this.badStdout ? ` It printed non-MCP text to stdout: "${this.badStdout.slice(0, 160)}" — MCP servers must send JSON-RPC on stdout and logs to stderr.` : '')));
     });
   }
 
@@ -272,7 +281,10 @@ class StdioClient {
       this.buffer = this.buffer.slice(idx + 1);
       if (!line) continue;
       let msg;
-      try { msg = JSON.parse(line); } catch { continue; }
+      try { msg = JSON.parse(line); } catch {
+        if (!this.badStdout) this.badStdout = line;
+        continue;
+      }
       if (msg.id !== undefined && this.pending.has(msg.id)) {
         const { resolve, reject } = this.pending.get(msg.id);
         this.pending.delete(msg.id);
@@ -299,7 +311,10 @@ class StdioClient {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`MCP ${method} timed out after ${Math.round(timeoutMs / 1000)}s.`));
+        reject(new Error(
+          `MCP ${method} timed out after ${Math.round(timeoutMs / 1000)}s — the server did not answer.` +
+          (this.badStdout ? ` It printed non-MCP text to stdout: "${this.badStdout.slice(0, 160)}" — MCP servers must send JSON-RPC on stdout and logs to stderr.` : '') +
+          (this.stderrTail ? ' Server log: ' + this.stderrTail.trim().split('\n').slice(-2).join(' ') : '')));
       }, timeoutMs);
       this.pending.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v); },
@@ -320,7 +335,7 @@ class StdioClient {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: {},
       clientInfo: CLIENT_INFO,
-    }, 180000);
+    }, this.def.initTimeoutMs || 180000);
     this.notify('notifications/initialized');
     return result;
   }
@@ -1092,6 +1107,17 @@ function parseCustomEnv(envText) {
   return out;
 }
 
+/* Split a custom command respecting "quoted args" (Windows paths etc.). */
+function splitCommand(command) {
+  const parts = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(String(command || ''))) !== null) {
+    parts.push(m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3]);
+  }
+  return parts;
+}
+
 function createMcpManager(opts) {
   const store = opts.store;
   const openExternal = opts.openExternal;
@@ -1116,21 +1142,50 @@ function createMcpManager(opts) {
   function definitionFor(id) {
     const rec = store.getMcpRecord(id);
     if (rec.custom) {
-      const savedSecret = store.getMcpSecret(id);
-      const rawEnv = (savedSecret && savedSecret.value) || rec.custom.env || '';
+      const savedSecret = store.getMcpSecret(id) || {};
+      const rawEnv = savedSecret.value || '';
+      const secretEnv = (savedSecret.env && typeof savedSecret.env === 'object') ? savedSecret.env : {};
+      const env = { ...parseCustomEnv(rawEnv), ...secretEnv };
       if (rec.custom.type === 'remote') {
-        const headers = {};
-        if (rawEnv) {
+        const headers = { ...((savedSecret.headers && typeof savedSecret.headers === 'object') ? savedSecret.headers : {}) };
+        if (!headers.Authorization && !headers.authorization) {
           const kv = parseCustomEnv(rawEnv);
           if (kv.Authorization || kv.AUTHORIZATION) headers.Authorization = kv.Authorization || kv.AUTHORIZATION;
           else if (kv.API_KEY || kv.TOKEN) headers.Authorization = `Bearer ${kv.API_KEY || kv.TOKEN}`;
-          else if (!rawEnv.includes('=')) headers.Authorization = `Bearer ${rawEnv.trim()}`;
+          else if (rawEnv && !rawEnv.includes('=')) headers.Authorization = `Bearer ${rawEnv.trim()}`;
         }
         return { kind: 'http', url: rec.custom.url, headers };
       }
-      const parts = String(rec.custom.command || '').trim().split(/\s+/).filter(Boolean);
+      if (rec.custom.type === 'plugin') {
+        const pluginDir = path.join(opts.dataDir || '.', 'mcp-plugins', rec.custom.pluginId || id);
+        const root = rec.custom.root ? path.join(pluginDir, ...String(rec.custom.root).split('/')) : pluginDir;
+        const entryPath = path.join(root, ...String(rec.custom.entry || '').split('/'));
+        if (!rec.custom.entry || !fs.existsSync(entryPath)) {
+          const err = new PluginError('PLUGIN_FILES_MISSING',
+            `The uploaded plugin files for "${rec.custom.name || id}" are missing from this computer, so it cannot run.`,
+            'Remove this plugin and upload it again.');
+          err.isPluginError = true;
+          throw err;
+        }
+        if (rec.custom.runtime === 'python') {
+          return {
+            kind: 'stdio',
+            command: process.platform === 'win32' ? 'python' : 'python3',
+            args: [entryPath], env, cwd: root, initTimeoutMs: 30000,
+          };
+        }
+        // Node plugins run on Vertex's own runtime (Electron as Node),
+        // so they work even without Node.js installed separately.
+        return {
+          kind: 'stdio', command: process.execPath, args: [entryPath],
+          env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, cwd: root, initTimeoutMs: 30000,
+        };
+      }
+      const parts = splitCommand(rec.custom.command);
       if (!parts.length) return null;
-      return { kind: 'stdio', command: parts[0], args: parts.slice(1), env: parseCustomEnv(rawEnv) };
+      const args = Array.isArray(rec.custom.args) && rec.custom.args.length
+        ? rec.custom.args.map(String) : parts.slice(1);
+      return { kind: 'stdio', command: parts[0], args, env, initTimeoutMs: 60000 };
     }
     return catalogEntry(id, ctx());
   }
@@ -1155,6 +1210,8 @@ function createMcpManager(opts) {
       }
       let client;
       let tools;
+      let initResult = null;
+      const isCustom = !!store.getMcpRecord(id).custom;
       if (def.kind === 'builtin') {
         client = { builtin: true, close() {} };
         tools = BUILTIN_TOOLS;
@@ -1163,12 +1220,12 @@ function createMcpManager(opts) {
           store, openExternal,
           getProjectPath: () => store.getProjectPath(),
         });
-        await client.initialize({ preserveOnFail: !!connectOpts.preserveOnFail });
+        initResult = await client.initialize({ preserveOnFail: !!connectOpts.preserveOnFail });
         tools = await client.listTools();
       } else if (def.kind === 'stdio') {
         client = new StdioClient(def, secretValue);
         try {
-          await client.initialize();
+          initResult = await client.initialize();
           tools = await client.listTools();
         } catch (e) {
           client.close();
@@ -1176,8 +1233,41 @@ function createMcpManager(opts) {
         }
       } else {
         client = new HttpClient(def, { store, id, openExternal, preserveOnFail: !!connectOpts.preserveOnFail });
-        await client.initialize();
-        tools = await client.listTools();
+        try {
+          initResult = await client.initialize();
+          tools = await client.listTools();
+        } catch (e) {
+          client.close();
+          throw e;
+        }
+      }
+      // A custom/uploaded server only counts as Connected if it really
+      // speaks MCP and exposes usable tools — otherwise a clear error
+      // and nothing is marked connected.
+      if (isCustom) {
+        const name = (store.getMcpRecord(id).custom || {}).name || id;
+        const rejectCustom = (code, message, hint) => {
+          try { client.close(); } catch { /* noop */ }
+          const err = new PluginError(code, message, hint);
+          err.isPluginError = true;
+          throw err;
+        };
+        if (!initResult || typeof initResult !== 'object' || !initResult.protocolVersion) {
+          rejectCustom('NOT_AN_MCP_SERVER',
+            `"${name}" answered, but not like an MCP server: its initialize response has no protocolVersion.`,
+            'Vertex needs a real MCP server (initialize + tools/list). Check that you uploaded the MCP server, not a normal app or API.');
+        }
+        if (!Array.isArray(tools) || !tools.length) {
+          rejectCustom('NO_TOOLS',
+            `"${name}" connected but offers no tools, so Vertex has nothing to use.`,
+            'An MCP server for Vertex must expose at least one tool via tools/list. Add a tool to the server and upload again.');
+        }
+        const badTool = tools.find((t) => !t || typeof t.name !== 'string' || !t.name.trim());
+        if (badTool) {
+          rejectCustom('BAD_TOOLS',
+            `"${name}" returned a tool without a name in tools/list, which Vertex cannot use.`,
+            'Every MCP tool needs a name and an inputSchema. Fix the tool definitions in the server and upload again.');
+        }
       }
       clients.set(id, { client, tools, def });
       const patch = {
@@ -1186,7 +1276,7 @@ function createMcpManager(opts) {
         tools: tools.map((t) => t.name),
         lastError: '',
       };
-      if ((def.secret || (store.getMcpRecord(id).custom)) && secretValue) patch.secret = { value: secretValue };
+      if ((def.secret || isCustom) && secretValue) patch.secret = { ...(savedSecret || {}), value: secretValue };
       store.saveMcp(id, patch);
       emitStatus();
       return { ok: true, toolCount: tools.length, tools: tools.map((t) => t.name) };
@@ -1304,14 +1394,72 @@ function createMcpManager(opts) {
     return status();
   }
 
-  function addCustom(id, custom, envText) {
+  function addCustom(id, custom, envText, extraSecret) {
+    // Env/header values may be secrets: keep them encrypted in the
+    // secret store, never in the public custom record.
+    const clean = { ...(custom || {}) };
+    const secret = { ...(extraSecret || {}) };
+    if (clean.env && typeof clean.env === 'object') { secret.env = { ...(secret.env || {}), ...clean.env }; }
+    if (clean.headers && typeof clean.headers === 'object') { secret.headers = { ...(secret.headers || {}), ...clean.headers }; }
+    delete clean.env;
+    delete clean.headers;
     store.saveMcp(id, {
-      custom,
+      custom: clean,
       connected: false,
       enabled: true,
       tools: [],
-      ...(envText ? { secret: { value: envText } } : {}),
+      ...(envText || Object.keys(secret).length
+        ? { secret: { ...secret, ...(envText ? { value: envText } : {}) } } : {}),
     });
+  }
+
+  /* Upload a custom MCP plugin file: validate -> install -> real
+   * initialize + tools/list test. Only a server that passes is kept
+   * and marked Connected; on any failure the plugin and its record
+   * are removed and a clear explained error is thrown. */
+  async function uploadPlugin(filePath) {
+    let installed;
+    try {
+      installed = installPlugin({ filePath, dataDir: opts.dataDir });
+    } catch (e) {
+      const explained = explainMcpError(e);
+      const err = new Error(explained.message);
+      err.explained = explained;
+      err.code = explained.code;
+      throw err;
+    }
+    const secret = {};
+    if (installed.secretEnv && Object.keys(installed.secretEnv).length) secret.env = installed.secretEnv;
+    if (installed.secretHeaders && Object.keys(installed.secretHeaders).length) secret.headers = installed.secretHeaders;
+    addCustom(installed.id, installed.custom, undefined, secret);
+    try {
+      const r = await connect(installed.id);
+      return {
+        ok: true, id: installed.id, name: installed.name,
+        description: installed.description || '', version: installed.version || '',
+        custom: installed.custom, toolCount: r.toolCount, tools: r.tools,
+      };
+    } catch (e) {
+      removeCustom(installed.id);
+      const explained = explainMcpError(e, installed.name);
+      const err = new Error(explained.message);
+      err.explained = explained;
+      err.code = explained.code;
+      throw err;
+    }
+  }
+
+  function removeCustom(id) {
+    const entry = clients.get(id);
+    if (entry) { try { entry.client.close(); } catch { /* noop */ } clients.delete(id); }
+    const rec = store.getMcpRecord(id);
+    if (rec.custom && rec.custom.type === 'plugin') {
+      removePluginFiles(opts.dataDir, rec.custom.pluginId || id);
+    }
+    if (store.deleteMcp) store.deleteMcp(id);
+    else store.saveMcp(id, { connected: false, tools: [], custom: null, secret: null });
+    emitStatus();
+    return { ok: true };
   }
 
   /* Kill local servers on quit WITHOUT forgetting they were connected,
@@ -1321,10 +1469,10 @@ function createMcpManager(opts) {
     clients.clear();
   }
 
-  return { connect, disconnect, status, allTools, callTool, reconnectAll, addCustom, definitionFor, closeAll };
+  return { connect, disconnect, status, allTools, callTool, reconnectAll, addCustom, uploadPlugin, removeCustom, definitionFor, closeAll };
 }
 
 module.exports = {
   createMcpManager, catalogEntry, parseSse, StdioClient, HttpClient, GitHubMcpClient, oauthDiscoveryUrls,
-  PROTOCOL_VERSION, REMOTE, FREE_MCP_IDS, GITHUB_PERMISSIONS_URL, GOOGLE_SERVERS,
+  PROTOCOL_VERSION, REMOTE, FREE_MCP_IDS, GITHUB_PERMISSIONS_URL, GOOGLE_SERVERS, splitCommand,
 };

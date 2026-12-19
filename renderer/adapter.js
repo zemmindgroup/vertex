@@ -326,6 +326,7 @@
     'atlassian', 'canva', 'stripe',
     'gmail', 'googledrive', 'googledocs', 'googlesheets',
     'googlecalendar', 'googleslides', 'googletasks', 'googlecontacts',
+    'hostinger',
   ];
   function filterFreeMcps(allowedIds) {
     const allow = new Set(Array.isArray(allowedIds) && allowedIds.length ? allowedIds : DEFAULT_FREE_MCPS);
@@ -341,6 +342,39 @@
     }
   }
   filterFreeMcps(DEFAULT_FREE_MCPS);
+  const REAL_MCP_LINKS = {
+    github: { developer: 'GitHub', website: 'https://github.com/github/github-mcp-server', repo: 'https://github.com/github/github-mcp-server', serverUrl: 'https://api.githubcopilot.com/mcp/' },
+    fetch: { developer: 'Model Context Protocol', website: 'https://github.com/modelcontextprotocol/servers/tree/main/src/fetch', repo: 'https://github.com/modelcontextprotocol/servers', serverUrl: 'Built into Vertex' },
+    filesystem: { developer: 'Model Context Protocol', website: 'https://www.npmjs.com/package/@modelcontextprotocol/server-filesystem', repo: 'https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem', serverUrl: 'npx -y @modelcontextprotocol/server-filesystem' },
+    memory: { developer: 'Model Context Protocol', website: 'https://www.npmjs.com/package/@modelcontextprotocol/server-memory', repo: 'https://github.com/modelcontextprotocol/servers/tree/main/src/memory', serverUrl: 'npx -y @modelcontextprotocol/server-memory' },
+    sequentialthinking: { developer: 'Model Context Protocol', website: 'https://www.npmjs.com/package/@modelcontextprotocol/server-sequential-thinking', repo: 'https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking', serverUrl: 'npx -y @modelcontextprotocol/server-sequential-thinking' },
+    chromedevtools: { developer: 'Google', website: 'https://github.com/ChromeDevTools/chrome-devtools-mcp', repo: 'https://github.com/ChromeDevTools/chrome-devtools-mcp', serverUrl: 'npx -y chrome-devtools-mcp@latest' },
+    puppeteer: { developer: 'Model Context Protocol', website: 'https://www.npmjs.com/package/@modelcontextprotocol/server-puppeteer', repo: 'https://github.com/modelcontextprotocol/servers-archived/tree/main/src/puppeteer', serverUrl: 'npx -y @modelcontextprotocol/server-puppeteer' },
+    notion: { developer: 'Notion', website: 'https://developers.notion.com/guides/mcp/get-started-with-mcp', repo: 'https://github.com/makenotion/notion-mcp-server', serverUrl: 'https://mcp.notion.com/mcp' },
+    linear: { developer: 'Linear', website: 'https://linear.app/docs/mcp', repo: '', serverUrl: 'https://mcp.linear.app/mcp' },
+    figma: { developer: 'Figma', website: 'https://developers.figma.com/docs/figma-mcp-server/remote-server-installation', repo: 'https://github.com/figma/mcp-server-guide', serverUrl: 'https://mcp.figma.com/mcp' },
+    supabase: { developer: 'Supabase', website: 'https://supabase.com/docs/guides/getting-started/mcp', repo: 'https://github.com/supabase-community/supabase-mcp', serverUrl: 'https://mcp.supabase.com/mcp' },
+    vercel: { developer: 'Vercel', website: 'https://vercel.com/docs/mcp', repo: '', serverUrl: 'https://mcp.vercel.com' },
+    cloudflare: { developer: 'Cloudflare', website: 'https://developers.cloudflare.com/agents/model-context-protocol/', repo: 'https://github.com/cloudflare/mcp-server-cloudflare', serverUrl: 'https://mcp.cloudflare.com/mcp' },
+    sentry: { developer: 'Sentry', website: 'https://docs.sentry.io/product/sentry-mcp/', repo: 'https://github.com/getsentry/sentry-mcp', serverUrl: 'https://mcp.sentry.dev/mcp' },
+    netlify: { developer: 'Netlify', website: 'https://docs.netlify.com/build/build-with-ai/netlify-mcp-server/', repo: 'https://github.com/netlify/netlify-mcp', serverUrl: 'https://mcp.netlify.com/mcp' },
+    atlassian: { developer: 'Atlassian', website: 'https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/', repo: '', serverUrl: 'https://mcp.atlassian.com/v2/mcp' },
+    canva: { developer: 'Canva', website: 'https://www.canva.dev/blog/developers/canva-mcp-ga/', repo: '', serverUrl: 'https://mcp.canva.com/mcp' },
+    stripe: { developer: 'Stripe', website: 'https://docs.stripe.com/mcp', repo: '', serverUrl: 'https://mcp.stripe.com' },
+    gmail: { developer: 'Google', website: 'https://developers.google.com/workspace/guides/configure-mcp-servers', repo: '', serverUrl: 'https://gmailmcp.googleapis.com/mcp/v1self' },
+    googledrive: { developer: 'Google', website: 'https://developers.google.com/workspace/guides/configure-mcp-servers', repo: '', serverUrl: 'https://drivemcp.googleapis.com/mcp/v1self' },
+    googledocs: { developer: 'Google', website: 'https://developers.google.com/workspace/guides/configure-mcp-servers', repo: '', serverUrl: 'https://docsmcp.googleapis.com/mcp/v1self' },
+    googlesheets: { developer: 'Google', website: 'https://developers.google.com/workspace/guides/configure-mcp-servers', repo: '', serverUrl: 'https://sheetsmcp.googleapis.com/mcp/v1self' },
+    googlecalendar: { developer: 'Google', website: 'https://developers.google.com/workspace/guides/configure-mcp-servers', repo: '', serverUrl: 'https://calendarmcp.googleapis.com/mcp/v1self' },
+    googleslides: { developer: 'Google', website: 'https://developers.google.com/workspace/guides/configure-mcp-servers', repo: '', serverUrl: 'https://slidesmcp.googleapis.com/mcp/v1self' },
+    googletasks: { developer: 'Google', website: 'https://developers.google.com/workspace/guides/configure-mcp-servers', repo: '', serverUrl: 'https://tasksmcp.googleapis.com/mcp/v1self' },
+    googlecontacts: { developer: 'Google', website: 'https://developers.google.com/workspace/guides/configure-mcp-servers', repo: '', serverUrl: 'https://people.googleapis.com/mcp/v1' },
+    hostinger: { developer: 'Hostinger', website: 'https://docs.hostinger.com/hostinger-connector/manual-configuration', repo: 'https://github.com/hostinger/mcp', serverUrl: 'https://mcp.hostinger.com' },
+  };
+  for (const e of D.extensions) {
+    const links = REAL_MCP_LINKS[e.id];
+    if (links) Object.assign(e, links);
+  }
   async function refreshMicDeviceOptions() {
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices || !D.dropdownDefs || !D.dropdownDefs.mic) return;
@@ -2598,7 +2632,8 @@
     for (const [id, rec] of Object.entries(status)) {
       if (rec.custom && !extById(id)) {
         D.extensions.push({
-          id, name: rec.custom.name || id, desc: 'Custom MCP server', icon: 'ms:extension',
+          id, name: rec.custom.name || id, desc: rec.custom.description || ('Custom MCP server' + (rec.custom.sourceFile ? ' · ' + rec.custom.sourceFile : '')), icon: 'ms:extension',
+          website: rec.custom.website || '', repo: rec.custom.repo || '', version: rec.custom.version || '1.0.0', developer: 'Custom plugin',
           color: '', section: 'Custom', mcp: true, custom: true,
           installed: true, connected: !!rec.connected, connecting: !!(rec.connecting && !rec.connected), enabled: rec.enabled !== false,
           setupRequired: false,
@@ -2748,6 +2783,14 @@
   }
 
   async function disconnectMcpReal(ext, remove) {
+    if (remove && ext.custom && V.mcp.removeCustom) {
+      try { await V.mcp.removeCustom(ext.id); } catch { /* already gone */ }
+      const i = D.extensions.indexOf(ext);
+      if (i >= 0) D.extensions.splice(i, 1);
+      D.toast(ext.name + ' removed');
+      refreshMcpViews();
+      return;
+    }
     try { await V.mcp.disconnect(ext.id); } catch { /* already down */ }
     ext.connected = false; ext.connecting = false; ext.expanded = false;
     if (remove) ext.installed = false;
@@ -2810,6 +2853,93 @@
     }
   }, true);
 
+  // Upload a custom MCP plugin file (.zip/.js/.mjs/.cjs/.py/.json):
+  // validated first, then a real initialize + tools/list test. It is
+  // only kept/Connected if it passes; otherwise the exact problem and
+  // how to fix it are shown in a clear error box (not just a toast).
+  function showMcpUploadResult(html, isError) {
+    let box = $('#mcpUploadStatus');
+    if (!box) {
+      // Upload started from Customizations: show the result in a modal
+      // so the exact error + fix is never lost.
+      document.querySelectorAll('.vx-upload-result').forEach((m) => m.remove());
+      const overlay = document.createElement('div');
+      overlay.className = 'modal-overlay vx-upload-result';
+      overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999';
+      overlay.innerHTML = '<div role="dialog" aria-label="Plugin upload result" style="background:var(--panel,#141416);color:var(--text,#f4f4f5);border:1px solid var(--border,#2a2a2e);border-radius:16px;max-width:520px;width:92%;padding:22px">'
+        + '<div id="mcpUploadStatus"></div>'
+        + '<div style="display:flex;justify-content:flex-end;margin-top:16px"><button class="btn btn-accent" data-upload-close>Close</button></div></div>';
+      document.body.appendChild(overlay);
+      overlay.addEventListener('click', (e) => {
+        if (e.target === overlay || e.target.closest('[data-upload-close]')) overlay.remove();
+      });
+      box = overlay.querySelector('#mcpUploadStatus');
+    }
+    if (box) {
+      box.innerHTML = html;
+      box.style.cssText = 'margin-top:12px;padding:12px 14px;border-radius:12px;line-height:1.5;'
+        + (isError
+          ? 'background:rgba(248,81,73,.10);border:1px solid rgba(248,81,73,.45)'
+          : 'background:rgba(63,185,80,.10);border:1px solid rgba(63,185,80,.45)');
+    }
+  }
+  let mcpUploadBusy = false;
+  async function uploadMcpPlugin(btn) {
+    if (mcpUploadBusy || !V.mcp.uploadPlugin) return;
+    mcpUploadBusy = true;
+    const oldHtml = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="vx-spinner" aria-label="Checking plugin"></span> Checking plugin…'; }
+    try {
+      const res = await V.mcp.uploadPlugin();
+      if (!res || res.cancelled) return;
+      if (!res.ok) {
+        const err = res.error || {};
+        showMcpUploadResult(
+          '<b>This plugin cannot run in Vertex yet.</b><br>' + esc(err.message || 'Unknown error.')
+          + (err.hint ? '<br><span style="opacity:.85">' + esc(err.hint) + '</span>' : '')
+          + (err.detail && err.detail !== err.message
+            ? '<details style="margin-top:8px"><summary style="cursor:pointer;opacity:.8">Technical detail</summary>'
+              + '<pre style="white-space:pre-wrap;word-break:break-word;margin:6px 0 0;font-size:.85em;opacity:.85">' + esc(err.detail) + '</pre></details>'
+            : ''),
+          true);
+        D.toast('Plugin not added — see the error below the upload button');
+        const box = $('#mcpUploadStatus');
+        if (box) box.scrollIntoView({ block: 'nearest' });
+        return;
+      }
+      if (!extById(res.id)) {
+        D.extensions.push({
+          id: res.id, name: res.name,
+          desc: res.description || ('Custom MCP plugin' + (res.custom && res.custom.sourceFile ? ' · ' + res.custom.sourceFile : '')),
+          icon: 'ms:extension', color: '', section: 'Custom', mcp: true, custom: true,
+          installed: true, connected: true, enabled: true, setupRequired: false,
+          developer: 'Custom plugin', version: res.version || '1.0.0',
+          website: (res.custom && res.custom.website) || '', repo: (res.custom && res.custom.repo) || '',
+          tools: (res.tools || []).map((t) => ({ name: t, on: true })),
+        });
+      }
+      D.toast(res.name + ' connected — ' + res.toolCount + ' tools available');
+      refreshMcpViews();
+      showMcpUploadResult(
+        '<b>' + esc(res.name) + ' is connected.</b> ' + res.toolCount
+        + ' tool' + (res.toolCount === 1 ? '' : 's') + ' available: '
+        + esc((res.tools || []).slice(0, 12).join(', '))
+        + ((res.tools || []).length > 12 ? ', …' : ''),
+        false);
+    } catch (e) {
+      showMcpUploadResult('<b>This plugin cannot run in Vertex yet.</b><br>' + esc(errText(e)), true);
+    } finally {
+      mcpUploadBusy = false;
+      if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = oldHtml; }
+    }
+  }
+  document.addEventListener('click', (ev) => {
+    const up = ev.target.closest('#mcpUploadPlugin, #custCreatePlugin');
+    if (!up) return;
+    ev.preventDefault(); ev.stopPropagation();
+    uploadMcpPlugin(up);
+  }, true);
+
   // Custom MCP server form: real test = real connect attempt.
   document.addEventListener('click', async (ev) => {
     const test = ev.target.closest('#mcpTest');
@@ -2830,6 +2960,19 @@
     try {
       const res = await V.mcp.addCustom(id, custom, envText || undefined);
       if (res && res.needsSecret) throw new Error(res.error || 'This server needs a secret value.');
+      if (res && res.ok === false) {
+        const err = res.error || {};
+        showMcpUploadResult(
+          '<b>' + esc(name) + ' could not connect.</b><br>' + esc(err.message || 'Unknown error.')
+          + (err.hint ? '<br><span style="opacity:.85">' + esc(err.hint) + '</span>' : '')
+          + (err.detail && err.detail !== err.message
+            ? '<details style="margin-top:8px"><summary style="cursor:pointer;opacity:.8">Technical detail</summary>'
+              + '<pre style="white-space:pre-wrap;word-break:break-word;margin:6px 0 0;font-size:.85em;opacity:.85">' + esc(err.detail) + '</pre></details>'
+            : ''),
+          true);
+        D.toast(name + ' not connected — see the error below');
+        return;
+      }
       D.extensions.push({
         id, name, desc: (isRemote ? 'Remote MCP server · ' : 'Local MCP server · ') + cmd,
         icon: 'ms:extension', color: '', section: 'Custom', mcp: true, custom: true,
