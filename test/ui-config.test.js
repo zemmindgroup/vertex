@@ -44,6 +44,14 @@ test('update download progress is visible on the main UI, not only Settings', ()
   assert.match(updater, /download-progress/);
 });
 
+test('update banner has a cross close button that hides it without stopping the download', () => {
+  assert.match(adapter, /id="vxUbClose" type="button" aria-label="Close"/);
+  assert.match(adapter, /querySelector\('#vxUbClose'\)/);
+  assert.match(adapter, /closeBtn\.addEventListener\('click'/);
+  // dismissed downloading banner must not reappear on the next progress event
+  assert.match(adapter, /updateWasDownloading = true;\s*\n\s*if \(updateBannerDismissedFor === dismissKey\) \{ el\.style\.display = 'none'; return; \}/);
+});
+
 test('first release version is 0.1.0', () => {
   assert.equal(pkg.version, '0.1.0');
 });

@@ -3384,7 +3384,12 @@
       + 'border:2px solid var(--border);border-top-color:var(--accent)"></span>'
       + '<div style="min-width:0;flex:1"><div id="vxUbTitle" style="font-weight:600;font-size:.9643rem"></div>'
       + '<div id="vxUbSub" style="color:var(--muted);font-size:.8571rem;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div></div>'
-      + '<span id="vxUbPct" style="font-weight:600;font-size:.9643rem;color:var(--accent)"></span></div>'
+      + '<span id="vxUbPct" style="font-weight:600;font-size:.9643rem;color:var(--accent)"></span>'
+      + '<button id="vxUbClose" type="button" aria-label="Close" title="Close" '
+      + 'style="flex:none;width:26px;height:26px;margin:-4px -6px -4px 0;padding:0;border:none;border-radius:8px;'
+      + 'background:transparent;color:var(--muted);cursor:pointer;display:flex;align-items:center;justify-content:center">'
+      + '<svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">'
+      + '<path d="M1 1l12 12M13 1L1 13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button></div>'
       + '<div id="vxUbTrack" role="progressbar" aria-label="Update download progress" aria-valuemin="0" aria-valuemax="100" '
       + 'style="height:6px;border-radius:999px;background:var(--hover);margin-top:11px;overflow:hidden">'
       + '<div id="vxUbFill" style="height:100%;width:0%;border-radius:999px;background:var(--accent);transition:width .25s ease"></div></div>'
@@ -3397,6 +3402,16 @@
     /* Restart/Retry handler is set per-state in paintUpdateBanner
        (onclick only, so it can never fire twice). */
     el.querySelector('#vxUbLater').addEventListener('click', () => {
+      updateBannerDismissedFor = (updateUiState.status || '') + ':' + (updateUiState.version || '');
+      el.style.display = 'none';
+    });
+    /* Cross close: hides the banner only — the download keeps
+       running in the background, and the banner comes back as
+       "Update ready" once the download finishes. */
+    const closeBtn = el.querySelector('#vxUbClose');
+    closeBtn.addEventListener('mouseenter', () => { closeBtn.style.background = 'var(--hover)'; closeBtn.style.color = 'var(--text)'; });
+    closeBtn.addEventListener('mouseleave', () => { closeBtn.style.background = 'transparent'; closeBtn.style.color = 'var(--muted)'; });
+    closeBtn.addEventListener('click', () => {
       updateBannerDismissedFor = (updateUiState.status || '') + ':' + (updateUiState.version || '');
       el.style.display = 'none';
     });
@@ -3418,6 +3433,7 @@
     const dismissKey = (st.status || '') + ':' + (st.version || '');
     if (st.status === 'downloading') {
       updateWasDownloading = true;
+      if (updateBannerDismissedFor === dismissKey) { el.style.display = 'none'; return; }
       const progress = Math.max(0, Math.min(100, Number(st.progress) || 0));
       title.textContent = 'Downloading update…';
       sub.textContent = 'Vertex ' + (st.version || '')
@@ -3429,7 +3445,7 @@
       track.style.display = ''; spin.style.display = ''; actions.style.display = 'none';
       el.style.display = 'block';
     } else if (st.status === 'downloaded' || st.status === 'installing') {
-      if (updateBannerDismissedFor === dismissKey && st.status === 'downloaded') { el.style.display = 'none'; return; }
+      if (updateBannerDismissedFor === dismissKey) { el.style.display = 'none'; return; }
       title.textContent = st.status === 'installing' ? 'Installing update…' : 'Update ready';
       sub.textContent = 'Vertex ' + (st.version || '') + (st.status === 'installing' ? '' : ' — restart to finish updating');
       pct.textContent = '100%';
