@@ -55,3 +55,19 @@ test('update banner has a cross close button that hides it without stopping the 
 test('first release version is 0.1.0', () => {
   assert.equal(pkg.version, '0.1.0');
 });
+
+test('Settings microphone list shows only real available devices, never hardcoded names', () => {
+  assert.ok(!html.includes('Built-in Microphone'));
+  assert.ok(!html.includes('Headset Microphone'));
+  assert.match(html, /mic:\{options:\["System default"\]\}/);
+  // adapter must be able to reach the dropdown definitions
+  assert.match(html, /dropdownDefs:dropdownDefs/);
+  assert.match(adapter, /navigator\.mediaDevices\.enumerateDevices\(\)/);
+  assert.match(adapter, /d\.kind === 'audioinput'/);
+  assert.match(adapter, /D\.dropdownDefs\.mic\.options = \['System default', \.\.\.labels\]/);
+  // labels unlock: brief probe only when the dropdown is opened, not at startup
+  assert.match(adapter, /refreshMicDeviceOptions\(true\)/);
+  assert.match(adapter, /refreshMicDeviceOptions\(false\);/);
+  assert.match(adapter, /addEventListener\('devicechange'/);
+  assert.match(adapter, /No microphone found on this computer/);
+});

@@ -3273,7 +3273,7 @@ function applyZoom(){
 /* custom dropdowns (no native select anywhere) */
 var dropdownDefs={
  preset:{options:[["Turbo","Agent acts without asking first"],["Balanced","Asks before risky actions"],["Cautious","Asks before every action"]]},
- mic:{options:["System default","Built-in Microphone","Headset Microphone"]},
+ mic:{options:["System default"]}, /* real devices only: adapter fills this from enumerateDevices */
  font:{options:["Vertex Sans","Serif","Monospace"]},
  fontsize:{options:["12px","13px","14px","15px","16px","18px","20px"]},
  lightpreset:{options:["Vertex Light","Legacy Light","Paper"]},
@@ -4614,7 +4614,7 @@ function init(){
   /* first open: the login screen (static HTML above) gates the app */
   wireLogin();
 }
-window.__vertexDesign={providers:providers,state:state,projects:projects,extensions:extensions,
+window.__vertexDesign={providers:providers,state:state,projects:projects,extensions:extensions,dropdownDefs:dropdownDefs,
  toast:toast,esc:esc,refreshModelLabel:refreshModelLabel,renderSettingsPage:renderSettingsPage,
  openSettings:openSettings,openPanel:openPanel,renderSidebar:renderSidebar,renderCompTop:renderCompTop,
  applyThemeVars:applyThemeVars,applyFont:applyFont,applyFontSize:applyFontSize,

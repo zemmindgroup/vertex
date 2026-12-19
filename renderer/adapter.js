@@ -390,14 +390,70 @@
     const links = REAL_MCP_LINKS[e.id];
     if (links) Object.assign(e, links);
   }
-  async function refreshMicDeviceOptions() {
+  /* Settings -> Microphone: only real, currently available input devices.
+     Device labels stay blank until mic permission has been granted once, so
+     when the user opens the mic dropdown we briefly open the mic (permission
+     prompt only then, never at startup), stop it at once, and re-enumerate.
+     No hardcoded/fake device names anywhere. */
+  let micDevicesLoadedAt = 0;
+  async function refreshMicDeviceOptions(requestPermission) {
     try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices || !D.dropdownDefs || !D.dropdownDefs.mic) return;
-      const devs = await navigator.mediaDevices.enumerateDevices();
-      const labels = [...new Set(devs.filter((d) => d.kind === 'audioinput' && d.label).map((d) => d.label))];
-      if (labels.length) D.dropdownDefs.mic.options = ['System default', ...labels];
-    } catch { /* keep defaults */ }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices || !D.dropdownDefs || !D.dropdownDefs.mic) return false;
+      let devs = await navigator.mediaDevices.enumerateDevices();
+      let inputs = devs.filter((d) => d.kind === 'audioinput');
+      if (requestPermission && inputs.length && !inputs.some((d) => d.label) && navigator.mediaDevices.getUserMedia) {
+        try {
+          const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
+          probe.getTracks().forEach((t) => t.stop());
+          devs = await navigator.mediaDevices.enumerateDevices();
+          inputs = devs.filter((d) => d.kind === 'audioinput');
+        } catch { /* permission denied: fall through with whatever is visible */ }
+      }
+      let labels = [...new Set(inputs.map((d) => (d.label || '').trim()).filter(Boolean))];
+      // Windows/Chromium add "Default - X" / "Communications - X" aliases of a
+      // physical mic; "System default" already covers them, so drop the aliases
+      // when the real device itself is also listed.
+      const physical = labels.filter((l) => !/^(Default|Communications) - /.test(l));
+      if (physical.length) labels = physical;
+      D.dropdownDefs.mic.options = ['System default', ...labels];
+      micDevicesLoadedAt = Date.now();
+      // A previously saved mic that is no longer connected (or an old fake
+      // hardcoded name) falls back to System default instead of lying.
+      if (D.state.mic && !D.dropdownDefs.mic.options.includes(D.state.mic)) {
+        D.state.mic = 'System default';
+        const btn = document.querySelector('[data-dropdown="mic"]');
+        if (btn) {
+          btn.dataset.value = D.state.mic;
+          const lab = btn.querySelector('[data-dd-label]');
+          if (lab) lab.textContent = D.state.mic;
+        }
+      }
+      return inputs.length > 0;
+    } catch { return false; }
   }
+  window.__vertexRefreshMicDevices = refreshMicDeviceOptions;
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    navigator.mediaDevices.addEventListener('devicechange', () => { micDevicesLoadedAt = 0; refreshMicDeviceOptions(false); });
+  }
+  // Refresh the real list right before the mic dropdown opens (capture phase
+  // runs before the design's own click handler), then reopen it populated.
+  document.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest && ev.target.closest('[data-dropdown="mic"]');
+    if (!btn || btn.dataset.micRefreshing === '1') return;
+    if (btn.dataset.micBypass === '1') { btn.dataset.micBypass = ''; return; }
+    if (Date.now() - micDevicesLoadedAt < 15000 && D.dropdownDefs && D.dropdownDefs.mic.options.length > 1) return;
+    ev.preventDefault(); ev.stopPropagation();
+    btn.dataset.micRefreshing = '1';
+    const lab = btn.querySelector('[data-dd-label]');
+    const prev = lab ? lab.textContent : '';
+    if (lab) lab.textContent = 'Checking microphones…';
+    const found = await refreshMicDeviceOptions(true);
+    btn.dataset.micRefreshing = '';
+    if (lab) lab.textContent = D.state.mic || prev || 'System default';
+    if (!found) { D.toast('No microphone found on this computer. Connect a microphone, then try again.'); return; }
+    btn.dataset.micBypass = '1';
+    btn.click();
+  }, true);
 
   async function loadState() {
     try {
@@ -464,7 +520,7 @@
       }
       D.applyThemeVars(); D.applyFont(D.state.font); D.applyFontSize(D.state.fontSize); D.refreshModelLabel();
       if (D.updatePermButton) D.updatePermButton();
-      refreshMicDeviceOptions();
+      refreshMicDeviceOptions(false);
       if (saved.login) {
         window.__vertexSetProfile(saved.login);
         const loginEl = document.querySelector('#loginScreen');
@@ -3148,6 +3204,7 @@
         }
       };
       recorder.start(250);
+      refreshMicDeviceOptions(false);
       mic.classList.add('recording'); // red button + waveform from the design
     } catch (e) {
       D.toast('Microphone permission was denied. Allow microphone access for Vertex and try again.');
