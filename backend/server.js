@@ -50,6 +50,7 @@ async function authContext(req,db){
  const got=adminToken(req);if(!got||!db)return null;
  const rows=await db.collection('admin_users').find({tokenHash:tokenHash(got)}).limit(1).toArray().catch(()=>[]);
  const u=rows[0];if(!u||u.active===false||!ROLES.includes(u.role))return null;
+ if(!u.lastSeenAt||Date.now()-new Date(u.lastSeenAt).getTime()>5*60*1000)db.collection('admin_users').updateOne({_id:u._id},{$set:{lastSeenAt:new Date()}}).catch(()=>{});
  return{id:String(u._id),name:u.name||'',email:u.email||'',role:u.role,master:false,permissions:PERMISSIONS[u.role]};
 }
 const can=(ctx,perm)=>!!ctx&&ctx.permissions.includes(perm);
@@ -258,9 +259,10 @@ async function handleRequest(req, res, getDb) {
           const col=db.collection('admin_users');
           if(url.pathname==='/api/admin/users'){
             const name=String(data.name||'').slice(0,120),email=String(data.email||'').slice(0,200).toLowerCase(),role=String(data.role||'viewer');
-            if(!name||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)||!ROLES.includes(role))return send(res,400,{error:'name, valid email and role Admin/Editor/Viewer required'});
+            if(!name||!ROLES.includes(role))return send(res,400,{error:'name and role Admin/Editor/Viewer required'});
+            if(email&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))return send(res,400,{error:'email is not valid'});
             const existing=await col.find({}).limit(200).toArray().catch(()=>[]);
-            if(existing.some(u=>String(u.email||'').toLowerCase()===email))return send(res,409,{error:'panel user with this email already exists'});
+            if(email&&existing.some(u=>String(u.email||'').toLowerCase()===email))return send(res,409,{error:'panel user with this email already exists'});
             const wanted=String(data.accessToken||'').trim();
             if(wanted&&wanted.length<8)return send(res,400,{error:'access token must be at least 8 characters, or leave empty to auto-generate'});
             const accessToken=wanted||('vx_'+crypto.randomBytes(24).toString('base64url'));
@@ -271,7 +273,7 @@ async function handleRequest(req, res, getDb) {
           const id=String(data.id||''); if(!id)return send(res,400,{error:'panel user id required'});
           if(url.pathname==='/api/admin/users/update'){
             const role=String(data.role||'viewer'); if(!ROLES.includes(role))return send(res,400,{error:'role Admin/Editor/Viewer required'});
-            const r=await col.updateOne({_id:id},{$set:{name:String(data.name||'').slice(0,120),email:String(data.email||'').slice(0,200).toLowerCase(),role,active:data.active!==false}});
+            const set={name:String(data.name||'').slice(0,120),role,active:data.active!==false};if(data.email!==undefined)set.email=String(data.email||'').slice(0,200).toLowerCase();if(!set.name)return send(res,400,{error:'name required'});const r=await col.updateOne({_id:id},{$set:set});
             if(!r.matchedCount)return send(res,404,{error:'panel user not found'}); return send(res,200,{ok:true});
           }
           if(url.pathname==='/api/admin/users/reset-token'){
