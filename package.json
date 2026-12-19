@@ -40,7 +40,8 @@
           "from": "build/whisper/mac",
           "to": "whisper/mac"
         }
-      ]
+      ],
+      "x64ArchFiles": "Contents/Resources/whisper/**"
     },
     "nsis": {
       "oneClick": false,
@@ -115,7 +116,7 @@
     "dist": "electron-builder",
     "dist:win": "electron-builder --win nsis",
     "start": "electron .",
-    "test": "node --test test/providers.test.js test/mcp.test.js test/agent-tools.test.js test/chats.test.js test/terminal.test.js test/backend.test.js test/telemetry.test.js",
+    "test": "node --test test/providers.test.js test/mcp.test.js test/agent-tools.test.js test/chats.test.js test/terminal.test.js test/backend.test.js test/telemetry.test.js test/ui-config.test.js",
     "dist:win:portable": "electron-builder --win portable",
     "dist:installer": "electron-builder --win nsis --publish never",
     "dist:mac": "electron-builder --mac dmg --universal --publish never"

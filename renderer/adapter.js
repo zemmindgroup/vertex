@@ -1625,7 +1625,7 @@
     document.querySelectorAll('.menu-pop,.menu').forEach((m) => m.remove());
     if (D.state.project === name) D.state.project = null;
     if (project && project.name === name) {
-      project = null; syncFilesButton();
+      project = null; syncFileIndex(); syncFilesButton();
       V.project.setPath(null).catch(() => {});
     }
     D.renderSidebar(); D.renderCompTop();
@@ -2317,6 +2317,8 @@
       rerenderFilesPanelInPlace();
       return;
     }
+    // Never show the previous project's files while switching.
+    if (!project || project.name !== name) { if (D.fileIndex) D.fileIndex.length = 0; }
     const rec = savedChats.projects.find((p) => p.name === name);
     if (rec && rec.path) {
       V.project.setPath(rec.path).then((res) => {
@@ -2328,10 +2330,16 @@
   document.addEventListener('click', (ev) => {
     const projBtn = ev.target.closest('.proj');
     const selectorItem = ev.target.closest('.mi2');
+    if (selectorItem && (selectorItem.dataset.label === 'No Project' || selectorItem.dataset.label === 'Close Workspace')) {
+      project = null; syncFileIndex(); syncFilesButton();
+      V.project.setPath(null).catch(() => {});
+      return;
+    }
     const name = projBtn ? projBtn.dataset.project
       : (selectorItem && savedChats.projects.some((p) => p.name === selectorItem.dataset.label)
         ? selectorItem.dataset.label : null);
     if (!name || ev.target.closest('[data-proj-menu]')) return;
+    if (!project || project.name !== name) { if (D.fileIndex) D.fileIndex.length = 0; }
     const rec = savedChats.projects.find((p) => p.name === name);
     if (rec && rec.path) {
       V.project.setPath(rec.path).then((res) => {

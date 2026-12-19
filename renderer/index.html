@@ -1325,7 +1325,7 @@ function renderCompTop(){
   }
   $("#projSelector").addEventListener("click",function(e){e.stopPropagation();projectSelector(this)});
 }
-function selectProject(name){state.project=name;renderCompTop()}
+function selectProject(name){state.project=name;renderCompTop();if(window.__vertexOnProjectSelect)window.__vertexOnProjectSelect(name)}
 function toggleSidebar(){
   var sb=$("#sidebar");
   if(window.innerWidth<=820){sb.classList.remove("collapsed");sb.classList.toggle("open");return}
@@ -1503,7 +1503,7 @@ function projectMenu(name,rect){
     if(l==="Copy Project Name")toast("Project name copied");
     else if(l==="Project Settings")openSettings("project:"+name);
     else if(l==="Show in File Explorer")toast("Opening "+name+" in File Explorer");
-    else if(l==="Delete Project"){projects=projects.filter(function(p){return p.name!==name});if(state.project===name)state.project=null;renderSidebar();renderCompTop();toast("Project "+name+" deleted")}
+    else if(l==="Delete Project"){projects=projects.filter(function(p){return p.name!==name});if(state.project===name){state.project=null;fileIndex.length=0;if(window.__vertexOnProjectSelect)window.__vertexOnProjectSelect(null)}renderSidebar();renderCompTop();toast("Project "+name+" deleted")}
   });
 }
 function convMenu(title,rect){
@@ -1564,7 +1564,7 @@ function projectSelector(btn){
     $$("#projRecent .mi2",m).forEach(function(b){b.style.display=b.dataset.label.toLowerCase().indexOf(q)>-1?"":"none"});
   });
   bindMenu(m,function(l){
-    if(l==="No Project"){state.project=null;renderCompTop();toast("No project selected")}
+    if(l==="No Project"){state.project=null;fileIndex.length=0;renderCompTop();if(window.__vertexOnProjectSelect)window.__vertexOnProjectSelect(null);toast("No project selected")}
     else if(l==="New Project"){addProject()}
     else{selectProject(l);toast("Project: "+l)}
   });
@@ -1926,7 +1926,7 @@ function resetAllSettings(){
   state.voiceLangCode="en-US";updateLangButton();updateMicLabel();
   renderSidebar();
 }
-var fileIndex=["src/components/buttons.tsx","src/components/header.tsx","src/App.tsx","src/main.ts","src/index.css","scripts/seed.py","index.html","package.json","tsconfig.json","vite.config.ts",".env",".gitignore","README.md","public/favicon.ico","public/logo.png","public/banner.jpg","public/hero.webp","public/avatar.gif","public/icon.svg"];
+var fileIndex=[];/* real files only: adapter fills this from the selected project */
 var commandIndex=[
  {t:"New Conversation",s:"Workspace",fn:function(){goHome()}},
  {t:"Open Settings",s:"Vertex",fn:function(){openSettings("general")}},
@@ -1953,7 +1953,7 @@ function openPalette(kind){
     if(kind==="conversations")return conversations.filter(function(c){return c.title.toLowerCase().indexOf(q)>-1}).map(function(c){
       return {icon:"chat_bubble",t:c.title,s:c.project,time:c.time,fn:function(){openConversation(c.title,c.project)}}});
     if(kind==="files")return fileIndex.filter(function(f){return f.toLowerCase().indexOf(q)>-1}).map(function(f){
-      return {ficon:fileIconName(f),t:f,s:"my-app",fn:function(){openPanel("files");setTimeout(function(){openFileInPanel(f)},0)}}});
+      return {ficon:fileIconName(f),t:f,s:state.project||"",fn:function(){openPanel("files");setTimeout(function(){openFileInPanel(f)},0)}}});
     return commandIndex.filter(function(c){return c.t.toLowerCase().indexOf(q)>-1}).map(function(c){
       return {icon:"terminal",t:c.t,s:c.s,fn:c.fn}});
   }
@@ -2001,7 +2001,7 @@ function topMenu(name,btn){
       if(l==="New Conversation")goHome();
       else if(l==="New Project")addProject();
       else if(l==="Open Project…")addProject();
-      else if(l==="Close Workspace"){state.project=null;renderCompTop();goHome();toast("Workspace closed")}
+      else if(l==="Close Workspace"){state.project=null;fileIndex.length=0;renderCompTop();if(window.__vertexOnProjectSelect)window.__vertexOnProjectSelect(null);goHome();toast("Workspace closed")}
     };
   }else if(name==="view"){
     var isDark=document.documentElement.dataset.theme==="dark";
@@ -3909,7 +3909,7 @@ function wireSettings(el){
   $$("[data-delete-project]",el).forEach(function(b){b.addEventListener("click",function(){
     var name=b.dataset.deleteProject;
     projects=projects.filter(function(p){return p.name!==name});
-    if(state.project===name)state.project=null;
+    if(state.project===name){state.project=null;fileIndex.length=0;if(window.__vertexOnProjectSelect)window.__vertexOnProjectSelect(null)}
     renderSidebar();renderCompTop();closeOverlay();goHome();
     toast("Project "+name+" deleted");
   })});
@@ -4120,6 +4120,7 @@ function init(){
     document.execCommand("insertText",false,t);
   });
   function mentionMenu(){
+    if(!state.project||!fileIndex.length){closeMenu();return}
     var html='<div class="m-label">Mention a file</div>'+fileIndex.map(function(f){
       return '<button class="mi2" data-mention="'+esc(f)+'"><span>'+esc(f)+'</span></button>';
     }).join("");
@@ -4238,7 +4239,7 @@ function init(){
         });
         fi.click();
       }
-      else if(l==="Mention a file"){var cur2=composerText().trim();setComposerText((cur2?cur2+" ":"")+"@");mentionMenu();caretToEnd()}
+      else if(l==="Mention a file"){if(!state.project||!fileIndex.length){toast("Select a project first — there are no files to mention");return}var cur2=composerText().trim();setComposerText((cur2?cur2+" ":"")+"@");mentionMenu();caretToEnd()}
       else addProject();
     });
   });
