@@ -60,8 +60,83 @@ test('catalog: remote & free OAuth servers map to real endpoints, unknown stays 
   // Every MCP shown in Marketplace/Settings must have a real definition.
   for (const id of M.FREE_MCP_IDS) assert.ok(M.catalogEntry(id, ctx), id);
   assert.ok(Array.isArray(M.FREE_MCP_IDS) && M.FREE_MCP_IDS.includes('github') && M.FREE_MCP_IDS.includes('fetch'));
-  assert.ok(!M.FREE_MCP_IDS.includes('mongodb') && !M.FREE_MCP_IDS.includes('brave'));
+  assert.ok(!M.FREE_MCP_IDS.includes('brave'));
   assert.match(M.GITHUB_PERMISSIONS_URL, /^https:\/\/github\.com\/settings\/connections\/applications\//);
+});
+
+test('catalog: Firebase/Playwright/Context7/Slack/Dropbox/Shopify/WordPress/Zapier/MongoDB/PostgreSQL real routes', () => {
+  const ten = ['firebase','playwright','context7','slack','dropbox','shopify','wordpress','zapier','mongodb','postgresql'];
+  for (const id of ten) {
+    assert.ok(M.FREE_MCP_IDS.includes(id), id + ' shown');
+    assert.ok(M.catalogEntry(id, ctx), id + ' definition');
+  }
+  // Firebase: official Firebase CLI MCP (login tool sign-in, no API key).
+  assert.equal(M.catalogEntry('firebase', ctx).args.join(' '), '-y firebase-tools@latest mcp');
+  // Playwright: local, no login; installed Chrome/Edge chosen, honest hint otherwise.
+  const chrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+  const pw = M.catalogEntry('playwright', { ...ctx, platform: 'win32',
+    env: { ProgramFiles: 'C:\\Program Files' }, existsSync: (c) => c === chrome });
+  assert.equal(pw.args.join(' '), '-y @playwright/mcp@latest --browser chrome');
+  const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+  assert.match(M.catalogEntry('playwright', { ...ctx, platform: 'win32',
+    env: { 'ProgramFiles(x86)': 'C:\\Program Files (x86)' },
+    existsSync: (c) => c === edge }).args.join(' '), /--browser msedge/);
+  const pwBare = M.catalogEntry('playwright', { ...ctx, platform: 'win32', env: {}, existsSync: () => false });
+  assert.ok(pwBare.initTimeoutMs >= 600000);
+  assert.match(pwBare.connectHint, /no login page/);
+  // Context7/WordPress/Zapier: official OAuth endpoints (browser sign-in).
+  assert.equal(M.catalogEntry('context7', ctx).url, 'https://mcp.context7.com/mcp/oauth');
+  assert.equal(M.catalogEntry('wordpress', ctx).url, 'https://public-api.wordpress.com/wpcom/v2/mcp/v1');
+  assert.equal(M.catalogEntry('zapier', ctx).url, 'https://mcp.zapier.com/api/v1/connect');
+  // Slack: official endpoint but token-only (no DCR / approved apps only).
+  const slack = M.catalogEntry('slack', ctx);
+  assert.equal(slack.url, 'https://mcp.slack.com/mcp');
+  assert.equal(slack.secret.header, 'Authorization');
+  assert.match(slack.secret.help, /does not allow Vertex browser sign-in/);
+  // Dropbox: OAuth first, access-token fallback if registration refused.
+  const dropbox = M.catalogEntry('dropbox', ctx);
+  assert.equal(dropbox.url, 'https://mcp.dropbox.com/mcp');
+  assert.ok(!dropbox.secret && dropbox.secretFallback);
+  assert.match(dropbox.secretFallback.help, /access token/);
+  // Shopify: official Dev MCP, no login, telemetry opted out.
+  const shopify = M.catalogEntry('shopify', ctx);
+  assert.equal(shopify.args.join(' '), '-y @shopify/dev-mcp@latest');
+  assert.equal(shopify.env.OPT_OUT_INSTRUMENTATION, 'true');
+  // MongoDB/PostgreSQL: connection-string secrets with clear help.
+  assert.equal(M.catalogEntry('mongodb', ctx).secret.env, 'MDB_MCP_CONNECTION_STRING');
+  assert.match(M.catalogEntry('mongodb', ctx).secret.help, /Atlas/);
+  assert.match(M.catalogEntry('postgresql', ctx).secret.help, /read-only/);
+  // UI: all ten visible with real icons/links, honest copy, no mock badges.
+  const html = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+  const adapter = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'adapter.js'), 'utf8');
+  for (const id of ten) {
+    assert.ok(html.includes('"' + id + '"'), id + ' in UI catalog');
+    assert.ok(adapter.includes(id + ': { developer:'), id + ' real links');
+  }
+  for (const icon of ['playwright','context7','shopify','wordpress','zapier']) {
+    assert.match(html, new RegExp('\\n ' + icon + ':"<svg'), icon + ' real icon');
+  }
+  assert.ok(!html.includes('extDef("mongodb"') || !/extDef\("mongodb"[^\n]*setupRequired/.test(html));
+  assert.match(html, /extDef\("shopify"[^\n]*store data stays in Shopify CLI/);
+  assert.match(html, /extDef\("slack"[^\n]*own Slack token/);
+  assert.match(html, /extDef\("postgresql"[^\n]*read-only/);
+  assert.match(adapter, /needsSecret\.help/);
+});
+
+test('http token auth: Slack token sent as Bearer, 401 is clear error (no OAuth)', async () => {
+  const seen = [];
+  const client = new M.HttpClient(M.catalogEntry('slack', ctx), {
+    id: 'slack',
+    secretValue: 'xoxp-test',
+    fetchImpl: async (url, init) => {
+      seen.push(init.headers);
+      return { status: 401, ok: false, text: async () => '{"error":"invalid_auth"}',
+        headers: { get: () => null } };
+    },
+    openExternal: () => { throw new Error('must not open browser for token auth'); },
+  });
+  await assert.rejects(() => client.initialize(), /rejected the Slack token/);
+  assert.equal(seen[0].Authorization, 'Bearer xoxp-test');
 });
 
 test('catalog: Google Workspace MCPs use official endpoints + Google OAuth scopes', () => {

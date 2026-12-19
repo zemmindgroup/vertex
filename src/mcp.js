@@ -56,6 +56,16 @@ const FREE_MCP_IDS = [
   'googletasks',
   'googlecontacts',
   'hostinger',
+  'firebase',
+  'playwright',
+  'context7',
+  'slack',
+  'dropbox',
+  'shopify',
+  'wordpress',
+  'zapier',
+  'mongodb',
+  'postgresql',
 ];
 
 /* ------------------------------------------------------------------ */
@@ -81,6 +91,21 @@ const REMOTE = {
   netlify: 'https://mcp.netlify.com/mcp',
   // Official Hostinger remote MCP: browser OAuth sign-in, no API key.
   hostinger: 'https://mcp.hostinger.com',
+  // Context7's OAuth endpoint (the plain /mcp endpoint is API-key based).
+  context7: 'https://mcp.context7.com/mcp/oauth',
+  // Official Slack remote MCP. Slack does not support dynamic client
+  // registration and only allows directory-published/internal Slack
+  // apps, so Vertex connects with the user's own Slack token instead
+  // of pretending a browser sign-in can work (see catalogEntry).
+  slack: 'https://mcp.slack.com/mcp',
+  // Official Dropbox remote MCP (beta): browser OAuth sign-in, with an
+  // access-token fallback because Dropbox only allows dynamic client
+  // registration for a curated list of clients.
+  dropbox: 'https://mcp.dropbox.com/mcp',
+  // Official WordPress.com MCP: OAuth 2.1 + dynamic client registration.
+  wordpress: 'https://public-api.wordpress.com/wpcom/v2/mcp/v1',
+  // Official Zapier MCP: OAuth sign-in with dynamic client registration.
+  zapier: 'https://mcp.zapier.com/api/v1/connect',
 };
 
 /* Google Workspace official remote MCP servers (GA 2026-11-24).
@@ -196,6 +221,24 @@ function puppeteerEntry(ctx) {
   };
 }
 
+/* Microsoft's official Playwright MCP is local (no login). Point it at
+   the Chrome/Edge already installed so the first connect does not have
+   to download Playwright's own Chromium; without a system browser the
+   first tool call downloads Chromium, so allow real time for that. */
+function playwrightEntry(ctx) {
+  const browser = findSystemBrowser(ctx);
+  const base = { kind: 'stdio', command: 'npx', args: ['-y', '@playwright/mcp@latest'] };
+  if (browser) {
+    const channel = /msedge/i.test(browser) ? 'msedge' : 'chrome';
+    return { ...base, args: [...base.args, '--browser', channel], initTimeoutMs: 180000 };
+  }
+  return {
+    ...base,
+    initTimeoutMs: 600000,
+    connectHint: 'Playwright is local (no login page opens). Google Chrome was not found on this computer, so the first browser tool call downloads Playwright Chromium — install Google Chrome and reconnect for a fast connect.',
+  };
+}
+
 function catalogEntry(id, ctx) {
   const project = ctx.projectPath || ctx.homeDir || '.';
   switch (id) {
@@ -216,20 +259,69 @@ function catalogEntry(id, ctx) {
       return { kind: 'stdio', command: 'npx', args: ['-y', 'chrome-devtools-mcp@latest'] };
     case 'puppeteer':
       return puppeteerEntry(ctx);
+    case 'playwright':
+      return playwrightEntry(ctx);
     case 'firebase':
       // Official Firebase MCP server ships inside firebase-tools.
-      // Tools that touch a project need `firebase login` on this computer;
-      // the server itself reports that error honestly when called.
-      return { kind: 'stdio', command: 'npx', args: ['-y', 'firebase-tools@latest', 'mcp'], cwd: project };
+      // Sign-in is the Firebase CLI login: the server's own
+      // firebase_login tool opens the Google sign-in and returns the
+      // login URL/session for the user; project tools then use that
+      // account. No API key.
+      return { kind: 'stdio', command: 'npx', args: ['-y', 'firebase-tools@latest', 'mcp'], cwd: project, initTimeoutMs: 300000 };
+    case 'shopify':
+      // Official Shopify Dev MCP (local, no authentication): Shopify
+      // docs, API schemas and GraphQL/Liquid/theme validation. It does
+      // not read store data — Shopify's store-management MCP
+      // (setup.shopify.com) is not open to third-party OAuth clients
+      // yet, so Vertex does not pretend a store sign-in can work.
+      // Store work goes through the Shopify CLI's own sign-in.
+      return {
+        kind: 'stdio', command: 'npx', args: ['-y', '@shopify/dev-mcp@latest'], cwd: project,
+        env: { OPT_OUT_INSTRUMENTATION: 'true' }, initTimeoutMs: 300000,
+      };
+    case 'slack':
+      // Slack's official remote MCP only accepts confidential OAuth
+      // from a directory-published/internal Slack app (no dynamic
+      // registration), so a Vertex browser sign-in cannot work until
+      // Zemmind Group publishes a Slack app. The real connectable
+      // route today is the user's own Slack user/bot token.
+      return {
+        kind: 'http', url: REMOTE.slack,
+        secret: {
+          label: 'Slack token',
+          placeholder: 'xoxp-… or xoxb-…',
+          header: 'Authorization', prefix: 'Bearer ',
+          help: 'Slack does not allow Vertex browser sign-in yet (only approved Slack apps). Create a Slack app in your workspace, add the user/bot scopes you need, install it, and paste its token (xoxp- or xoxb-). It is stored encrypted on this computer.',
+        },
+      };
+    case 'dropbox':
+      // Browser OAuth first; if Dropbox refuses dynamic registration
+      // for Vertex (curated clients only), fall back to asking for a
+      // Dropbox access token instead of failing with no way forward.
+      return {
+        kind: 'http', url: REMOTE.dropbox,
+        secretFallback: {
+          label: 'Dropbox access token',
+          placeholder: 'sl.…',
+          header: 'Authorization', prefix: 'Bearer ',
+          help: 'Dropbox refused automatic sign-in registration for Vertex. Create an app in the Dropbox App Console, generate an access token, and paste it here. It is stored encrypted on this computer.',
+        },
+      };
     case 'mongodb':
       return {
         kind: 'stdio', command: 'npx', args: ['-y', 'mongodb-mcp-server'],
-        secret: { label: 'MongoDB connection string', placeholder: 'mongodb+srv://user:password@cluster.mongodb.net/', env: 'MDB_MCP_CONNECTION_STRING' },
+        secret: {
+          label: 'MongoDB connection string', placeholder: 'mongodb+srv://user:password@cluster.mongodb.net/', env: 'MDB_MCP_CONNECTION_STRING',
+          help: 'Paste your MongoDB connection string (Atlas: Connect → Drivers). It is stored encrypted on this computer and never sent to the AI model.',
+        },
       };
     case 'postgresql':
       return {
         kind: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-postgres', '{secret}'],
-        secret: { label: 'PostgreSQL connection string', placeholder: 'postgresql://user:password@host:5432/dbname' },
+        secret: {
+          label: 'PostgreSQL connection string', placeholder: 'postgresql://user:password@host:5432/dbname',
+          help: 'Paste your PostgreSQL connection string. Queries run read-only. It is stored encrypted on this computer and never sent to the AI model.',
+        },
       };
     case 'sqlite':
       return {
@@ -475,6 +567,16 @@ class HttpClient {
     this.preserveOnFail = !!opts.preserveOnFail;
     const saved = this.store ? this.store.getMcpSecret(this.id) : null;
     this.oauth = (saved && saved.oauth) || null; // {accessToken, refreshToken, clientId, tokenEndpoint, expiresAt}
+    // Token-authenticated remote servers (Slack, Dropbox fallback):
+    // the user-entered token goes in a header and no OAuth flow runs.
+    const secretDef = def.secret || def.secretFallback;
+    const secretValue = opts.secretValue || (saved && saved.value) || '';
+    this.tokenAuth = !!(secretDef && secretDef.header && secretValue);
+    this.secretLabel = (secretDef && secretDef.label) || 'token';
+    if (this.tokenAuth) {
+      this.headers = { ...this.headers, [secretDef.header]: (secretDef.prefix || '') + secretValue };
+      this.oauth = null;
+    }
   }
 
   saveOauth() {
@@ -546,6 +648,9 @@ class HttpClient {
   async rpc(method, params, timeoutMs) {
     const id = this.nextId++;
     let res = await this.rawRequest({ jsonrpc: '2.0', id, method, params: params || {} }, timeoutMs);
+    if (res.status === 401 && this.tokenAuth) {
+      throw new Error('This MCP server rejected the ' + this.secretLabel + ' you entered. Check the token and its scopes/permissions, then reconnect.');
+    }
     if (res.status === 401) {
       const refreshed = await this.tryRefreshToken();
       if (refreshed) {
@@ -1310,12 +1415,21 @@ function createMcpManager(opts) {
           throw e;
         }
       } else {
-        client = new HttpClient(def, { store, id, openExternal, preserveOnFail: !!connectOpts.preserveOnFail });
+        client = new HttpClient(def, { store, id, openExternal, secretValue, preserveOnFail: !!connectOpts.preserveOnFail });
         try {
           initResult = await client.initialize();
           tools = await client.listTools();
         } catch (e) {
           client.close();
+          // OAuth-first servers with a token fallback (Dropbox): if the
+          // service refuses automatic registration for Vertex, ask for
+          // a token instead of dead-ending the connect.
+          if (def.secretFallback && !secretValue
+            && /registration|pre-registered|pre-approved|does not support automatic/i.test(String(e.message || e))) {
+            const err = new Error(`This MCP server needs your ${def.secretFallback.label}.`);
+            err.needsSecret = def.secretFallback;
+            throw err;
+          }
           throw e;
         }
       }
@@ -1354,7 +1468,7 @@ function createMcpManager(opts) {
         tools: tools.map((t) => t.name),
         lastError: '',
       };
-      if ((def.secret || isCustom) && secretValue) patch.secret = { ...(savedSecret || {}), value: secretValue };
+      if ((def.secret || def.secretFallback || isCustom) && secretValue) patch.secret = { ...(savedSecret || {}), value: secretValue };
       store.saveMcp(id, patch);
       emitStatus();
       return { ok: true, toolCount: tools.length, tools: tools.map((t) => t.name) };

@@ -327,6 +327,8 @@
     'gmail', 'googledrive', 'googledocs', 'googlesheets',
     'googlecalendar', 'googleslides', 'googletasks', 'googlecontacts',
     'hostinger',
+    'firebase', 'playwright', 'context7', 'slack', 'dropbox',
+    'shopify', 'wordpress', 'zapier', 'mongodb', 'postgresql',
   ];
   function filterFreeMcps(allowedIds) {
     const allow = new Set(Array.isArray(allowedIds) && allowedIds.length ? allowedIds : DEFAULT_FREE_MCPS);
@@ -370,6 +372,16 @@
     googletasks: { developer: 'Google', website: 'https://developers.google.com/workspace/guides/configure-mcp-servers', repo: '', serverUrl: 'https://tasksmcp.googleapis.com/mcp/v1self' },
     googlecontacts: { developer: 'Google', website: 'https://developers.google.com/workspace/guides/configure-mcp-servers', repo: '', serverUrl: 'https://people.googleapis.com/mcp/v1' },
     hostinger: { developer: 'Hostinger', website: 'https://docs.hostinger.com/hostinger-connector/manual-configuration', repo: 'https://github.com/hostinger/mcp', serverUrl: 'https://mcp.hostinger.com' },
+    firebase: { developer: 'Google', website: 'https://firebase.google.com/docs/ai-assistance/mcp-server', repo: 'https://github.com/firebase/firebase-tools', serverUrl: 'npx -y firebase-tools@latest mcp' },
+    playwright: { developer: 'Microsoft', website: 'https://github.com/microsoft/playwright-mcp', repo: 'https://github.com/microsoft/playwright-mcp', serverUrl: 'npx -y @playwright/mcp@latest' },
+    context7: { developer: 'Upstash', website: 'https://context7.com', repo: 'https://github.com/upstash/context7', serverUrl: 'https://mcp.context7.com/mcp/oauth' },
+    slack: { developer: 'Slack', website: 'https://docs.slack.dev/ai/mcp-server', repo: '', serverUrl: 'https://mcp.slack.com/mcp' },
+    dropbox: { developer: 'Dropbox', website: 'https://help.dropbox.com/integrations/connect-dropbox-mcp-server', repo: '', serverUrl: 'https://mcp.dropbox.com/mcp' },
+    shopify: { developer: 'Shopify', website: 'https://shopify.dev/docs/apps/build/ai-toolkit', repo: 'https://github.com/Shopify/Shopify-AI-Toolkit', serverUrl: 'npx -y @shopify/dev-mcp@latest' },
+    wordpress: { developer: 'WordPress.com', website: 'https://developer.wordpress.com/docs/mcp/', repo: '', serverUrl: 'https://public-api.wordpress.com/wpcom/v2/mcp/v1' },
+    zapier: { developer: 'Zapier', website: 'https://docs.zapier.com/mcp/home', repo: '', serverUrl: 'https://mcp.zapier.com/api/v1/connect' },
+    mongodb: { developer: 'MongoDB', website: 'https://www.mongodb.com/docs/mcp-server/get-started/', repo: 'https://github.com/mongodb-js/mongodb-mcp-server', serverUrl: 'npx -y mongodb-mcp-server' },
+    postgresql: { developer: 'Model Context Protocol', website: 'https://github.com/modelcontextprotocol/servers-archived/tree/main/src/postgres', repo: 'https://github.com/modelcontextprotocol/servers-archived', serverUrl: 'npx -y @modelcontextprotocol/server-postgres' },
   };
   for (const e of D.extensions) {
     const links = REAL_MCP_LINKS[e.id];
@@ -2721,6 +2733,7 @@
         + '<h3 style="margin:0 0 6px;text-align:center">Connect ' + esc(ext.name) + '</h3>'
         + '<p style="opacity:.75;margin:0 0 14px;text-align:center">Enter your ' + esc(needsSecret.label)
         + '. It is stored encrypted on this computer only.</p>'
+        + (needsSecret.help ? '<p style="opacity:.75;margin:0 0 14px;text-align:center;font-size:13px;line-height:1.5">' + esc(needsSecret.help) + '</p>' : '')
         + '<input type="password" id="mcpSecretInput" placeholder="' + esc(needsSecret.placeholder || '') + '" '
         + 'style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid var(--border,#2a2a2e);background:var(--input,#1b1b1e);color:inherit" autocomplete="off">'
         + '<div style="display:flex;gap:10px;justify-content:center;margin-top:16px">'
