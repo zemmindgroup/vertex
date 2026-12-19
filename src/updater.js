@@ -151,7 +151,8 @@ function initAutoUpdate(getWindow, telemetry) {
   if (!app.isPackaged) { setState({ status: 'dev' }); return; }
   const hasBackend = !!(telemetryRef && telemetryRef.getBackendUrl && telemetryRef.getBackendUrl());
   let fallback = null;
-  const check = async (manual) => {
+  let checkInFlight = null;
+  const runCheck = async (manual) => {
     if (hasBackend) return checkBackendUpdate(app, dialog, manual);
     if (!fallback) fallback = initElectronUpdaterFallback(app, dialog);
     if (fallback) {
@@ -168,6 +169,16 @@ function initAutoUpdate(getWindow, telemetry) {
     }
     if (manual) setState({ status: 'error', error: 'No update source configured.' });
     return { ok: false, reason: 'no-source' };
+  };
+  /* Manual + automatic checks share one in-flight check/download.
+     Without this, clicking Check while the startup check is already
+     downloading the installer starts a second download to the same
+     destination file and the two writers corrupt each other. */
+  const check = (manual) => {
+    if (!checkInFlight) {
+      checkInFlight = runCheck(manual).finally(() => { checkInFlight = null; });
+    }
+    return checkInFlight;
   };
   module.exports._check = check;
   setTimeout(() => check(false), 15000);

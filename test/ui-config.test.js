@@ -6,6 +6,7 @@ const root = path.join(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const html = fs.readFileSync(path.join(root, 'renderer/index.html'), 'utf8');
 const adapter = fs.readFileSync(path.join(root, 'renderer/adapter.js'), 'utf8');
+const updater = fs.readFileSync(path.join(root, 'src/updater.js'), 'utf8');
 
 test('mac universal build covers identical universal whisper binary via x64ArchFiles', () => {
   assert.equal(pkg.build.mac.x64ArchFiles, 'Contents/Resources/whisper/**');
@@ -20,4 +21,15 @@ test('@ mention shows no files when no project is selected', () => {
   assert.match(html, /__vertexOnProjectSelect\(null\)/);
   assert.match(adapter, /dataset\.label === 'No Project'/);
   assert.match(adapter, /project = null; syncFileIndex\(\); syncFilesButton\(\);/);
+});
+
+test('top-menu Check for Updates runs the real updater, never a hardcoded toast', () => {
+  assert.ok(!html.includes('Vertex 0.1.0 — you are up to date'));
+  assert.ok(!html.includes('<h3>Vertex 0.1.0</h3>'));
+  assert.match(html, /l==="Check for Updates"\)\{if\(window\.__vertexCheckForUpdates\)window\.__vertexCheckForUpdates\(\)/);
+  assert.match(adapter, /window\.__vertexCheckForUpdates = async \(\) => \{/);
+  assert.match(adapter, /const r = await V\.updates\.check\(\);/);
+  assert.match(adapter, /updateUiState\.status === 'up-to-date'/);
+  assert.match(updater, /let checkInFlight = null;/);
+  assert.match(updater, /checkInFlight = runCheck\(manual\)\.finally/);
 });

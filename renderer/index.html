@@ -1991,7 +1991,7 @@ function topMenu(name,btn){
     handler=function(l){
       if(l==="Settings…")openSettings("general");
       else if(l==="About Vertex")showAbout();
-      else if(l==="Check for Updates")toast("Vertex 0.1.0 — you are up to date");
+      else if(l==="Check for Updates"){if(window.__vertexCheckForUpdates)window.__vertexCheckForUpdates();else toast("Updates are checked in the installed app")}
       else if(l==="Sign Out")signOut();
       else if(l==="Quit Vertex")showQuit();
     };
@@ -2031,7 +2031,7 @@ function topMenu(name,btn){
 function showAbout(){
   var root=$("#overlayRoot");
   root.innerHTML='<div class="overlay" id="modalOverlay" style="align-items:center"><div class="modal-card" role="dialog" aria-label="About Vertex">'
-   +'<h3>Vertex 0.1.0</h3><p>A desktop AI development agent. Bring your own API keys — Vertex has no built-in AI. Your projects and files stay on your computer.</p>'
+   +'<h3>Vertex'+(window.__vertexAppVersion?' '+esc(window.__vertexAppVersion):'')+'</h3><p>A desktop AI development agent. Bring your own API keys — Vertex has no built-in AI. Your projects and files stay on your computer.</p>'
    +'<div class="modal-btns"><button class="btn btn-accent" id="modalOk">Done</button></div></div></div>';
   $("#modalOk").addEventListener("click",closeOverlay);
   $("#modalOverlay").addEventListener("click",function(e){if(e.target.id==="modalOverlay")closeOverlay()});

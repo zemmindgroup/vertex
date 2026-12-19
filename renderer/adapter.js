@@ -3350,6 +3350,33 @@
     if (st.status === 'dev') return 'Updates are checked in the installed app.';
     return 'Vertex ' + (version || '') + ' — updates check automatically.';
   }
+  /* Top-menu "Check for Updates" must run the real backend check.
+     It previously showed a hardcoded "0.1.0 — you are up to date"
+     toast without contacting the update server. */
+  window.__vertexCheckForUpdates = async () => {
+    if (!V.updates) { D.toast('Updates are checked in the installed app'); return; }
+    D.toast('Checking for updates…');
+    try {
+      const r = await V.updates.check();
+      if (r && r.version) window.__vertexAppVersion = r.version;
+      updateUiState = (r && r.state) || updateUiState;
+      if (updateUiState.status === 'downloaded') {
+        D.toast('Vertex ' + (updateUiState.version || '') + ' is ready — restart to update');
+      } else if (updateUiState.status === 'downloading') {
+        D.toast('Downloading Vertex ' + (updateUiState.version || '') + '… ' + (updateUiState.progress || 0) + '%');
+      } else if (updateUiState.status === 'up-to-date') {
+        D.toast('Vertex ' + ((r && r.version) || updateUiState.version || '') + ' — you are up to date');
+      } else if (updateUiState.status === 'error') {
+        D.toast('Update check failed: ' + (updateUiState.error || 'unknown error'));
+      } else if (updateUiState.status === 'dev') {
+        D.toast('Updates are checked in the installed app');
+      } else {
+        D.toast(updateStatusText(updateUiState, r && r.version));
+      }
+    } catch (e) {
+      D.toast('Update check failed: ' + errText(e));
+    }
+  };
   function injectUpdatePrivacyCard() {
     if (document.getElementById('vxUpdatePrivacyCard')) return;
     // Anchor: Settings General account row / any settings page container.
@@ -3396,7 +3423,7 @@
 
 
   /* Real app version (installed + latest from database via update-check) */
-  (async()=>{ try{ const st=await V.updates.state(); const fill=()=>{const el=document.querySelector('#appVersionVal'); if(el&&st&&st.version)el.textContent=st.version;};
+  (async()=>{ try{ const st=await V.updates.state(); if(st&&st.version)window.__vertexAppVersion=st.version; const fill=()=>{const el=document.querySelector('#appVersionVal'); if(el&&st&&st.version)el.textContent=st.version;};
     fill(); new MutationObserver(fill).observe(document.body,{childList:true,subtree:true});
   }catch(e){} })();
 
