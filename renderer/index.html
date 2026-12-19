@@ -2186,6 +2186,8 @@ var extensions=[
  extDef("googledrive","Google Drive","Search, upload, download, and share files.","googledrive","#4285F4","Google Workspace",true,["search_files","read_file","list_folder"]),
  extDef("googlecalendar","Google Calendar","Check availability, schedule events, and RSVP.","googlecalendar","#4285F4","Google Workspace",true,["list_events","create_event","check_availability"]),
  extDef("gmail","Gmail","Search, read, draft, and send emails in Gmail.","gmail","#EA4335","Google Workspace",true,["search_emails","read_email","send_email"]),
+ extDef("googletasks","Google Tasks","Create, list, and complete your Google Tasks.","ms:task_alt","#4285F4","Google Workspace",true,["list_tasks","create_task","complete_task"]),
+ extDef("googlecontacts","Google Contacts","Search your Google contacts and profile.","ms:contacts","#4285F4","Google Workspace",true,["search_contacts","get_profile"]),
  extDef("chromedevtools","Chrome DevTools","Reliable automation, in-depth debugging, and performance analysis.","googlechrome","#4285F4","Developer Tools",true,["navigate","screenshot","console_logs","performance_trace"]),
  extDef("firebase","Firebase","Prototype, build & run modern apps that users love.","firebase","#FFCA28","Cloud Hosting & Deployment",true,["firestore_query","auth_list_users"]),
  extDef("github","GitHub","Issues, pull requests, code search, and repository files.","github","","Developer Tools",true,["create_issue","list_pull_requests","search_code","get_file_contents"],{installed:true,connected:true}),
@@ -2208,14 +2210,14 @@ var extensions=[
  extDef("aws","AWS","Buckets, instances, and AWS resource inspection.","amazonwebservices","#FF9900","Cloud Hosting & Deployment",true,["list_buckets","describe_instances"]),
  extDef("googlecloud","Google Cloud","Deploy and inspect Google Cloud resources.","googlecloud","#4285F4","Cloud Hosting & Deployment",true,["list_services","deploy_service"]),
  extDef("brave","Brave Search","Web and local search through the Brave Search API.","brave","#FB542B","Developer Tools",true,["brave_web_search","brave_local_search"]),
- extDef("stripe","Stripe","Accept payments and grow your business. Stripe's official MCP server enables AI agents to manage customers, prices, payment links, and more.","stripe","#635BFF","Business",true,["list_customers","create_payment_link","list_charges"],{installed:true,setupRequired:true}),
+ extDef("stripe","Stripe","Accept payments and grow your business. Stripe's official MCP server enables AI agents to manage customers, prices, payment links, and more.","stripe","#635BFF","Business",true,["list_customers","create_payment_link","list_charges"]),
  extDef("fetch","Fetch / Web","Fetch web pages and convert them to clean markdown.","ms:language","","Reference Servers",true,["fetch","get_markdown"]),
  extDef("filesystem","Filesystem","Read, write, and search files in allowed folders.","ms:folder","","Reference Servers",true,["read_file","write_file","list_directory","search_files"],{installed:true,connected:true}),
  extDef("memory","Memory","A knowledge graph the agent can remember across chats.","ms:psychology","","Reference Servers",true,["create_entities","search_nodes","read_graph"],{installed:true,connected:true}),
  extDef("sequentialthinking","Sequential Thinking","Step-by-step reasoning for complex problems.","ms:account_tree","","Reference Servers",true,["sequentialthinking"])
 ];
 var custSections=[
- ["Google Workspace","Docs, Sheets, Slides, Drive, Calendar and Gmail, connected to your agent."],
+ ["Google Workspace","Gmail, Drive, Docs, Sheets, Calendar, Slides, Tasks and Contacts, connected to your agent."],
  ["Cloud Hosting & Deployment","Deploy and manage apps, sites, domains and servers."],
  ["Developer Tools","Code hosting, debugging, auth, errors and browser automation."],
  ["Data & Databases","Query and manage your databases and data services."],

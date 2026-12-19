@@ -324,6 +324,8 @@
     'chromedevtools', 'puppeteer', 'notion', 'linear', 'figma',
     'supabase', 'vercel', 'cloudflare', 'sentry', 'netlify',
     'atlassian', 'canva', 'stripe',
+    'gmail', 'googledrive', 'googledocs', 'googlesheets',
+    'googlecalendar', 'googleslides', 'googletasks', 'googlecontacts',
   ];
   function filterFreeMcps(allowedIds) {
     const allow = new Set(Array.isArray(allowedIds) && allowedIds.length ? allowedIds : DEFAULT_FREE_MCPS);
@@ -2572,6 +2574,9 @@
         }
       } else {
         e.connected = false;
+        // Never leave a stale design-default "Setup required" badge on a
+        // real connectable MCP (Stripe showed it and blocked Connect).
+        e.setupRequired = false;
         if (rec && rec.custom) e.installed = true;
         else if (!rec) e.installed = false;
       }

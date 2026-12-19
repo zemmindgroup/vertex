@@ -46,6 +46,14 @@ const FREE_MCP_IDS = [
   'atlassian',
   'canva',
   'stripe',
+  'gmail',
+  'googledrive',
+  'googledocs',
+  'googlesheets',
+  'googlecalendar',
+  'googleslides',
+  'googletasks',
+  'googlecontacts',
 ];
 
 /* ------------------------------------------------------------------ */
@@ -69,6 +77,53 @@ const REMOTE = {
   jira: 'https://mcp.atlassian.com/v1/mcp',
   canva: 'https://mcp.canva.com/mcp',
   netlify: 'https://netlify-mcp.netlify.app/mcp',
+};
+
+/* Google Workspace official remote MCP servers (GA 2026-11-24).
+   One server per product; sign-in is Google OAuth with Vertex's own
+   OAuth client (same client as Google sign-in, from google-oauth.json /
+   VERTEX_GOOGLE_CLIENT_ID+SECRET). Vertex uses the /mcp/v1self endpoint
+   because it shows its own approval card instead of MCP form
+   elicitation; People API only exposes /mcp/v1. Scopes are Google's
+   documented per-server scopes. The Google Cloud project must have the
+   product + MCP APIs enabled, these scopes on the consent screen, the
+   client marked "Use this client for an AI-powered agent", and test
+   users added while the app is unverified — otherwise Google itself
+   refuses sign-in and that error is shown honestly. */
+const GOOGLE_SCOPE = (n) => `https://www.googleapis.com/auth/${n}`;
+const GOOGLE_SERVERS = {
+  gmail: {
+    url: 'https://gmailmcp.googleapis.com/mcp/v1self',
+    scopes: ['gmail.readonly', 'gmail.compose', 'gmail.modify'],
+  },
+  googledrive: {
+    url: 'https://drivemcp.googleapis.com/mcp/v1self',
+    scopes: ['drive.readonly', 'drive.file'],
+  },
+  googledocs: {
+    url: 'https://docsmcp.googleapis.com/mcp/v1self',
+    scopes: ['drive.readonly', 'drive.file', 'documents.readonly', 'documents'],
+  },
+  googlesheets: {
+    url: 'https://sheetsmcp.googleapis.com/mcp/v1self',
+    scopes: ['drive.readonly', 'drive.file', 'spreadsheets.readonly', 'spreadsheets'],
+  },
+  googleslides: {
+    url: 'https://slidesmcp.googleapis.com/mcp/v1self',
+    scopes: ['drive.readonly', 'drive.file', 'presentations.readonly', 'presentations'],
+  },
+  googlecalendar: {
+    url: 'https://calendarmcp.googleapis.com/mcp/v1self',
+    scopes: ['calendar.calendarlist.readonly', 'calendar.events.freebusy', 'calendar.events.readonly', 'calendar.events'],
+  },
+  googletasks: {
+    url: 'https://tasksmcp.googleapis.com/mcp/v1self',
+    scopes: ['tasks.readonly', 'tasks'],
+  },
+  googlecontacts: {
+    url: 'https://people.googleapis.com/mcp/v1',
+    scopes: ['directory.readonly', 'userinfo.profile', 'contacts.readonly'],
+  },
 };
 
 function catalogEntry(id, ctx) {
@@ -118,9 +173,26 @@ function catalogEntry(id, ctx) {
       };
     case 'gitlab':
       return { kind: 'http', url: 'https://gitlab.com/api/v4/mcp' };
-    default:
+    default: {
+      if (GOOGLE_SERVERS[id]) {
+        const { googleConfig } = require('./auth');
+        const cfg = googleConfig();
+        return {
+          kind: 'http',
+          url: GOOGLE_SERVERS[id].url,
+          oauthPreset: {
+            provider: 'google',
+            clientId: cfg.clientId,
+            clientSecret: cfg.clientSecret,
+            authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+            tokenEndpoint: 'https://oauth2.googleapis.com/token',
+            scopes: GOOGLE_SERVERS[id].scopes.map(GOOGLE_SCOPE).join(' '),
+          },
+        };
+      }
       if (REMOTE[id]) return { kind: 'http', url: REMOTE[id] };
       return null;
+    }
   }
 }
 
@@ -273,6 +345,29 @@ function b64url(buf) {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+/* OAuth metadata discovery URLs for an authorization-server issuer.
+   RFC 8414 / OpenID Connect Discovery insert the well-known segment
+   between the origin and the issuer path — e.g. Stripe's issuer
+   https://access.stripe.com/mcp publishes metadata at
+   https://access.stripe.com/.well-known/oauth-authorization-server/mcp
+   (appending to the issuer 404s, which made Stripe look like it needed
+   a pre-registered client / "setup required"). Append-style URLs are
+   kept as a fallback for servers that publish them that way. */
+function oauthDiscoveryUrls(authServer) {
+  const base = String(authServer || '').replace(/\/+$/, '');
+  const urls = [];
+  const add = (u) => { if (u && !urls.includes(u)) urls.push(u); };
+  try {
+    const u = new URL(base);
+    const issuerPath = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '');
+    add(u.origin + '/.well-known/oauth-authorization-server' + issuerPath);
+    add(u.origin + '/.well-known/openid-configuration' + issuerPath);
+  } catch { /* fall through to append-style */ }
+  add(base + '/.well-known/oauth-authorization-server');
+  add(base + '/.well-known/openid-configuration');
+  return urls;
+}
+
 class HttpClient {
   constructor(def, opts) {
     this.url = def.url;
@@ -283,6 +378,8 @@ class HttpClient {
     this.fetchImpl = opts.fetchImpl || fetch;
     this.sessionId = null;
     this.nextId = 1;
+    this.oauthPreset = def.oauthPreset || null;
+    this.preserveOnFail = !!opts.preserveOnFail;
     const saved = this.store ? this.store.getMcpSecret(this.id) : null;
     this.oauth = (saved && saved.oauth) || null; // {accessToken, refreshToken, clientId, tokenEndpoint, expiresAt}
   }
@@ -303,7 +400,9 @@ class HttpClient {
           grant_type: 'refresh_token',
           refresh_token: this.oauth.refreshToken,
           client_id: this.oauth.clientId,
-          resource: this.url,
+          ...(this.oauthPreset && this.oauthPreset.clientSecret
+            ? { client_secret: this.oauthPreset.clientSecret } : {}),
+          ...(this.oauthPreset ? {} : { resource: this.url }),
         }).toString(),
       });
       const tokens = await res.json().catch(() => ({}));
@@ -391,7 +490,8 @@ class HttpClient {
 
   /* OAuth 2.1: discovery -> dynamic registration -> PKCE loopback. */
   async authorize(firstRes) {
-    const wwwAuth = (firstRes.headers.get && firstRes.headers.get('www-authenticate')) || '';
+    if (this.oauthPreset) return this.authorizePreset();
+    const wwwAuth = (firstRes && firstRes.headers.get && firstRes.headers.get('www-authenticate')) || '';
     const metaMatch = /resource_metadata="?([^",]+)"?/.exec(wwwAuth);
     let authServer = null;
     let scopes = '';
@@ -405,10 +505,16 @@ class HttpClient {
       authServer = origin;
     }
     let meta = null;
-    for (const suffix of ['/.well-known/oauth-authorization-server', '/.well-known/openid-configuration']) {
+    for (const discoveryUrl of oauthDiscoveryUrls(authServer)) {
       try {
-        const r = await this.fetchImpl(authServer.replace(/\/+$/, '') + suffix);
-        if (r.ok) { meta = await r.json(); break; }
+        const r = await this.fetchImpl(discoveryUrl);
+        if (r.ok) {
+          const candidate = await r.json().catch(() => null);
+          if (candidate && candidate.authorization_endpoint && candidate.token_endpoint) {
+            meta = candidate;
+            break;
+          }
+        }
       } catch { /* try next */ }
     }
     if (!meta || !meta.authorization_endpoint || !meta.token_endpoint) {
@@ -528,7 +634,105 @@ class HttpClient {
     this.saveOauth();
   }
 
+  /* Pre-registered OAuth client (Google Workspace): no discovery or
+     dynamic registration — open Google sign-in with this server's
+     scopes, PKCE loopback redirect, offline access for a refresh
+     token so the connection survives restarts. */
+  async authorizePreset() {
+    const preset = this.oauthPreset;
+    if (!preset.clientId) {
+      throw new Error('Google sign-in is not configured in this Vertex build (missing Google OAuth client).');
+    }
+    const state = b64url(crypto.randomBytes(16));
+    const verifier = b64url(crypto.randomBytes(32));
+    const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
+    const { code, redirectUri } = await new Promise((resolve, reject) => {
+      const server = http.createServer((req, res) => {
+        const u = new URL(req.url, 'http://localhost');
+        const page = (title, msg) => {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(`<!doctype html><html><body style="font-family:sans-serif;background:#09090B;color:#F4F4F5;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>${title}</h2><p>${msg}</p></div></body></html>`);
+        };
+        if (u.searchParams.get('error')) {
+          page('Connection cancelled', 'You can close this tab and return to Vertex.');
+          server.close();
+          reject(new Error('Google sign-in was cancelled.'));
+          return;
+        }
+        const got = u.searchParams.get('code');
+        if (!got) { page('Vertex', 'Waiting for Google sign-in…'); return; }
+        if (u.searchParams.get('state') !== state) {
+          page('Connection failed', 'Security check failed. Try again from Vertex.');
+          server.close();
+          reject(new Error('Google sign-in security check failed.'));
+          return;
+        }
+        page('Connected to Vertex', 'You can close this tab and return to the app.');
+        const port = server.address().port;
+        server.close();
+        resolve({ code: got, redirectUri: `http://localhost:${port}/callback` });
+      });
+      server.on('error', reject);
+      listenLoopback(server, () => {
+        const port = server.address().port;
+        const authUrl = preset.authorizationEndpoint + '?' + new URLSearchParams({
+          client_id: preset.clientId,
+          redirect_uri: `http://localhost:${port}/callback`,
+          response_type: 'code',
+          scope: preset.scopes,
+          code_challenge: challenge,
+          code_challenge_method: 'S256',
+          state,
+          access_type: 'offline',
+          prompt: 'select_account consent',
+          include_granted_scopes: 'true',
+        }).toString();
+        this.openExternal(authUrl);
+      });
+      setTimeout(() => {
+        try { server.close(); } catch { /* noop */ }
+        reject(new Error('Google sign-in timed out. Please try connecting again.'));
+      }, 3 * 60 * 1000).unref();
+    });
+    const tokenRes = await this.fetchImpl(preset.tokenEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+        client_id: preset.clientId,
+        ...(preset.clientSecret ? { client_secret: preset.clientSecret } : {}),
+        code_verifier: verifier,
+      }).toString(),
+    });
+    const tokens = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !tokens.access_token) {
+      throw new Error('Google sign-in failed: ' + (tokens.error_description || tokens.error || tokenRes.status));
+    }
+    this.oauth = {
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token || (this.oauth && this.oauth.refreshToken) || '',
+      clientId: preset.clientId,
+      tokenEndpoint: preset.tokenEndpoint,
+      expiresAt: tokens.expires_in ? Date.now() + tokens.expires_in * 1000 : 0,
+    };
+    this.saveOauth();
+  }
+
   async initialize() {
+    if (this.oauthPreset) {
+      // Google's servers answer tools/list without a token, so never
+      // report Connected until the user has actually signed in.
+      const expired = !this.oauth || !this.oauth.accessToken
+        || (this.oauth.expiresAt && Date.now() > this.oauth.expiresAt - 60000);
+      if (expired && !(await this.tryRefreshToken())) {
+        if (this.preserveOnFail) {
+          throw new Error('Google sign-in needed — click Connect to sign in.');
+        }
+        await this.authorizePreset();
+      }
+    }
     const result = await this.rpc('initialize', {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: {},
@@ -971,7 +1175,7 @@ function createMcpManager(opts) {
           throw e;
         }
       } else {
-        client = new HttpClient(def, { store, id, openExternal });
+        client = new HttpClient(def, { store, id, openExternal, preserveOnFail: !!connectOpts.preserveOnFail });
         await client.initialize();
         tools = await client.listTools();
       }
@@ -1116,6 +1320,6 @@ function createMcpManager(opts) {
 }
 
 module.exports = {
-  createMcpManager, catalogEntry, parseSse, StdioClient, HttpClient, GitHubMcpClient,
-  PROTOCOL_VERSION, REMOTE, FREE_MCP_IDS, GITHUB_PERMISSIONS_URL,
+  createMcpManager, catalogEntry, parseSse, StdioClient, HttpClient, GitHubMcpClient, oauthDiscoveryUrls,
+  PROTOCOL_VERSION, REMOTE, FREE_MCP_IDS, GITHUB_PERMISSIONS_URL, GOOGLE_SERVERS,
 };

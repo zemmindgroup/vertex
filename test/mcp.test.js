@@ -26,7 +26,7 @@ test('catalog: remote & free OAuth servers map to real endpoints, unknown stays 
   assert.equal(M.catalogEntry('stripe', ctx).url, 'https://mcp.stripe.com');
   assert.equal(M.catalogEntry('does-not-exist', ctx), null);
   // Mock/guessed endpoints removed: no catalog entry, cannot be connected.
-  for (const mock of ['hostinger', 'gmail', 'googledrive', 'wisprflow', 'railway', 'cpanel', 'looker']) {
+  for (const mock of ['hostinger', 'wisprflow', 'railway', 'cpanel', 'looker']) {
     assert.equal(M.catalogEntry(mock, ctx), null, mock);
   }
   // Every MCP shown in Marketplace/Settings must have a real definition.
@@ -34,6 +34,59 @@ test('catalog: remote & free OAuth servers map to real endpoints, unknown stays 
   assert.ok(Array.isArray(M.FREE_MCP_IDS) && M.FREE_MCP_IDS.includes('github') && M.FREE_MCP_IDS.includes('fetch'));
   assert.ok(!M.FREE_MCP_IDS.includes('mongodb') && !M.FREE_MCP_IDS.includes('brave'));
   assert.match(M.GITHUB_PERMISSIONS_URL, /^https:\/\/github\.com\/settings\/connections\/applications\//);
+});
+
+test('catalog: Google Workspace MCPs use official endpoints + Google OAuth scopes', () => {
+  process.env.VERTEX_GOOGLE_CLIENT_ID = 'test-client-id';
+  process.env.VERTEX_GOOGLE_CLIENT_SECRET = 'test-secret';
+  try {
+    const expected = {
+      gmail: 'https://gmailmcp.googleapis.com/mcp/v1self',
+      googledrive: 'https://drivemcp.googleapis.com/mcp/v1self',
+      googledocs: 'https://docsmcp.googleapis.com/mcp/v1self',
+      googlesheets: 'https://sheetsmcp.googleapis.com/mcp/v1self',
+      googlecalendar: 'https://calendarmcp.googleapis.com/mcp/v1self',
+      googleslides: 'https://slidesmcp.googleapis.com/mcp/v1self',
+      googletasks: 'https://tasksmcp.googleapis.com/mcp/v1self',
+      googlecontacts: 'https://people.googleapis.com/mcp/v1',
+    };
+    for (const [id, url] of Object.entries(expected)) {
+      const e = M.catalogEntry(id, ctx);
+      assert.equal(e.kind, 'http', id);
+      assert.equal(e.url, url, id);
+      assert.equal(e.oauthPreset.provider, 'google', id);
+      assert.equal(e.oauthPreset.clientId, 'test-client-id', id);
+      assert.match(e.oauthPreset.scopes, /^https:\/\/www\.googleapis\.com\/auth\//, id);
+      assert.ok(M.FREE_MCP_IDS.includes(id), id + ' shown in marketplace');
+    }
+    assert.match(M.catalogEntry('gmail', ctx).oauthPreset.scopes, /gmail\.modify/);
+    assert.match(M.catalogEntry('googlecontacts', ctx).oauthPreset.scopes, /contacts\.readonly/);
+    assert.match(M.catalogEntry('googletasks', ctx).oauthPreset.scopes, /auth\/tasks( |$)/);
+    // Renderer catalog + allowlist carry all eight (Tasks/Contacts included).
+    const html = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    const adapter = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'adapter.js'), 'utf8');
+    for (const id of Object.keys(expected)) {
+      assert.ok(html.includes(`extDef("${id}"`), id + ' in renderer catalog');
+      assert.ok(adapter.includes(`'${id}'`), id + ' in adapter allowlist');
+    }
+  } finally {
+    delete process.env.VERTEX_GOOGLE_CLIENT_ID;
+    delete process.env.VERTEX_GOOGLE_CLIENT_SECRET;
+  }
+});
+
+test('google MCP: never Connected before sign-in; preserveOnFail opens no browser', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vertex-google-mcp-'));
+  const store = createStore(dir, null);
+  let opened = 0;
+  const client = new M.HttpClient(
+    { kind: 'http', url: 'https://gmailmcp.googleapis.com/mcp/v1self',
+      oauthPreset: { provider: 'google', clientId: 'cid', clientSecret: 'sec',
+        authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        tokenEndpoint: 'https://oauth2.googleapis.com/token', scopes: 'openid' } },
+    { store, id: 'gmail', openExternal: () => { opened += 1; }, preserveOnFail: true });
+  await assert.rejects(() => client.initialize(), /Google sign-in needed/);
+  assert.equal(opened, 0);
 });
 
 test('manager: preserveOnFail keeps connected state on disk across offline reconnects', async () => {
@@ -49,6 +102,26 @@ test('manager: preserveOnFail keeps connected state on disk across offline recon
   assert.equal(store.getMcpPublic().custom_offline.connected, true);
   assert.equal(mgr.status().custom_offline.connected, true);
   assert.equal(mgr.status().custom_offline.live, false);
+});
+
+test('oauth discovery: issuer with path uses RFC 8414 well-known insertion (Stripe)', () => {
+  // Stripe issuer https://access.stripe.com/mcp 404s on append-style
+  // discovery; metadata lives at the inserted well-known URL.
+  const urls = M.oauthDiscoveryUrls('https://access.stripe.com/mcp');
+  assert.equal(urls[0], 'https://access.stripe.com/.well-known/oauth-authorization-server/mcp');
+  assert.ok(urls.includes('https://access.stripe.com/mcp/.well-known/oauth-authorization-server'));
+  // Origin-only issuers keep working.
+  assert.equal(
+    M.oauthDiscoveryUrls('https://mcp.notion.com')[0],
+    'https://mcp.notion.com/.well-known/oauth-authorization-server');
+});
+
+test('stripe catalog entry is a normal connectable MCP, not setup-required in UI', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+  const stripeLine = html.split('\n').find((l) => l.includes('extDef("stripe"'));
+  assert.ok(stripeLine, 'stripe extDef exists');
+  assert.ok(!stripeLine.includes('setupRequired'), 'stripe must not show Setup required');
+  assert.ok(!stripeLine.includes('installed:true'), 'stripe must not start installed');
 });
 
 test('SSE parsing extracts JSON-RPC messages', () => {
