@@ -10,6 +10,7 @@ const FORBIDDEN = new Set([
   'apikey', 'api_key', 'key', 'secret', 'password', 'passwd', 'content',
   'messages', 'message', 'token', 'access_token', 'refresh_token',
   'authorization', 'credential', 'credentials', 'prompt', 'code',
+  'ip', 'ipaddress', 'ip_address', 'os', 'location', 'country', 'city', 'useragent', 'user_agent',
 ]);
 
 function clean(value, depth = 0) {
@@ -148,13 +149,13 @@ async function handleRequest(req, res, getDb) {
         const feedbackBad = await count('feedback', { rating: 'bad' });
         const feedbackDocs = await db.collection('feedback').find({}).sort({ at: -1 }).limit(50).toArray().catch(() => []);
         const feedbackUsers = await db.collection('users').find({}).limit(500).toArray().catch(() => []);
-        const recentFeedback = feedbackDocs.map(f => { const u = feedbackUsers.find(x => String(x._id) === String(f.userId || '') || (f.email && x.email === f.email)) || {}; return { id:String(f._id||''), rating: f.rating || '', comment: f.comment || '', chatTitle: f.chatTitle || '', provider:f.provider||'', model: f.model || '', appVersion:f.appVersion||u.appVersion||'', userId:f.userId||String(u._id||''), name:f.name||u.name||'', email:f.email||u.email||'', picture:u.picture||'', userProvider:u.provider||'', os:u.os||'', blocked:!!u.blocked, at: f.at }; });
+        const recentFeedback = feedbackDocs.map(f => { const u = feedbackUsers.find(x => String(x._id) === String(f.userId || '') || (f.email && x.email === f.email)) || {}; return { id:String(f._id||''), rating: f.rating || '', comment: f.comment || '', chatTitle: f.chatTitle || '', provider:f.provider||'', model: f.model || '', appVersion:f.appVersion||u.appVersion||'', userId:f.userId||String(u._id||''), name:f.name||u.name||'', email:f.email||u.email||'', picture:u.picture||'', userProvider:u.provider||'',  blocked:!!u.blocked, at: f.at }; });
         const latest = await db.collection('app_updates').find({}).sort({ releaseDate: -1 }).limit(1).toArray().then(r => r[0] || null).catch(() => null);
-        const userList = await db.collection('users').find({}).sort({ lastSeenAt: -1 }).limit(200).toArray().then(r=>r.map(u=>({id:String(u._id||u.email||''),name:u.name||'',email:u.email||'',picture:u.picture||'',provider:u.provider||'',appVersion:u.appVersion||'',os:u.os||'',sessionCount:u.sessionCount||0,totalUsageMinutes:u.totalUsageMinutes||0,firstSeenAt:u.firstSeenAt||null,lastSeenAt:u.lastSeenAt||null,blocked:!!u.blocked,blockedAt:u.blockedAt||null}))).catch(()=>[]);
+        const userList = await db.collection('users').find({}).sort({ lastSeenAt: -1 }).limit(200).toArray().then(r=>r.map(u=>({id:String(u._id||u.email||''),name:u.name||'',email:u.email||'',picture:u.picture||'',provider:u.provider||'',appVersion:u.appVersion||'',sessionCount:u.sessionCount||0,totalUsageMinutes:u.totalUsageMinutes||0,firstSeenAt:u.firstSeenAt||null,lastSeenAt:u.lastSeenAt||null,blocked:!!u.blocked,blockedAt:u.blockedAt||null}))).catch(()=>[]);
         const events = await db.collection('usage_events').find({}).sort({ at: -1 }).limit(2000).toArray().catch(()=>[]);
         const tally=(k)=>{const m={};for(const e of events){const v=e[k];if(v)m[v]=(m[v]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count).slice(0,20)};
         const contact = await db.collection('contact_inquiries').find({}).sort({ at: -1 }).limit(50).toArray().then(r=>r.map(c=>({name:c.name||'',email:c.email||'',subject:c.subject||'',message:c.message||'',at:c.at}))).catch(()=>[]);
-        const recentDownloads = await db.collection('downloads').find(websiteDownloadQuery).sort({ at: -1 }).limit(20).toArray().then(r=>r.map(d=>({appVersion:d.appVersion||'',os:d.os||'',source:d.source||'',at:d.at}))).catch(()=>[]);
+        const recentDownloads = await db.collection('downloads').find(websiteDownloadQuery).sort({ at: -1 }).limit(20).toArray().then(r=>r.map(d=>({appVersion:d.appVersion||'',source:d.source||'',at:d.at}))).catch(()=>[]);
         const adminUsers=can(ctx,'manage_admins')?await db.collection('admin_users').find({}).sort({createdAt:1}).limit(100).toArray().then(r=>r.map(publicAdmin)).catch(()=>[]):[];
         return send(res, 200, { ok: true, me:ctx, adminUsers, users, downloads, websiteDownloads, appInstalls, usageEvents, userList, providers:tally('provider'), models:tally('model'), mcps:(()=>{const seen=new Set(),m={};for(const e of events){if(!e.mcp||(e.type!=='mcp_connect'&&e.type!=='mcp'))continue;const acct=String(e.email||e.userId||'');if(!acct)continue;const k=acct+'|'+e.mcp;if(seen.has(k))continue;seen.add(k);m[e.mcp]=(m[e.mcp]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count).slice(0,20)})(), tools:tally('tool'), contact, recentDownloads, feedback: { good: feedbackGood, bad: feedbackBad, recent: recentFeedback }, latestUpdate: latest ? { version: latest.version, downloadUrl: latest.downloadUrl, windowsUrl:latest.windowsUrl||latest.downloadUrl, macUrl:latest.macUrl||'', windowsFileName:latest.windowsFileName||'VertexInstaller.exe', macFileName:latest.macFileName||'Vertex.dmg', releaseNotes:latest.releaseNotes||'', mandatory: !!latest.mandatory, releaseDate:latest.releaseDate||null } : null });
       }
@@ -171,8 +172,8 @@ async function handleRequest(req, res, getDb) {
         const ev=evAll.filter(e=>String(e.userId||'')===String(u._id)||(u.email&&e.email===u.email));
         const tally=k=>{const m={};for(const e of ev){if(e[k])m[e[k]]=(m[e[k]]||0)+1}return Object.entries(m).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count)};
         const fbAll=await db.collection('feedback').find({}).sort({at:-1}).limit(500).toArray().catch(()=>[]);
-        const feedback=fbAll.filter(f=>String(f.userId||'')===String(u._id)||(u.email&&f.email===u.email)).slice(0,20).map(f=>({id:String(f._id||''),rating:f.rating||'',comment:f.comment||'',chatTitle:f.chatTitle||'',provider:f.provider||'',model:f.model||'',appVersion:f.appVersion||'',userId:f.userId||String(u._id),name:u.name||'',email:f.email||u.email||'',picture:u.picture||'',userProvider:u.provider||'',os:u.os||'',blocked:!!u.blocked,at:f.at}));
-        return send(res,200,{ok:true,user:{id:String(u._id),name:u.name||'',email:u.email||'',picture:u.picture||'',provider:u.provider||'',appVersion:u.appVersion||'',os:u.os||'',sessionCount:u.sessionCount||0,totalUsageMinutes:u.totalUsageMinutes||0,firstSeenAt:u.firstSeenAt||null,lastSeenAt:u.lastSeenAt||null,lastLoginAt:u.lastLoginAt||null,blocked:!!u.blocked,blockedAt:u.blockedAt||null},
+        const feedback=fbAll.filter(f=>String(f.userId||'')===String(u._id)||(u.email&&f.email===u.email)).slice(0,20).map(f=>({id:String(f._id||''),rating:f.rating||'',comment:f.comment||'',chatTitle:f.chatTitle||'',provider:f.provider||'',model:f.model||'',appVersion:f.appVersion||'',userId:f.userId||String(u._id),name:u.name||'',email:f.email||u.email||'',picture:u.picture||'',userProvider:u.provider||'',blocked:!!u.blocked,at:f.at}));
+        return send(res,200,{ok:true,user:{id:String(u._id),name:u.name||'',email:u.email||'',picture:u.picture||'',provider:u.provider||'',appVersion:u.appVersion||'',sessionCount:u.sessionCount||0,totalUsageMinutes:u.totalUsageMinutes||0,firstSeenAt:u.firstSeenAt||null,lastSeenAt:u.lastSeenAt||null,lastLoginAt:u.lastLoginAt||null,blocked:!!u.blocked,blockedAt:u.blockedAt||null},
           usage:{events:ev.length,minutes:ev.reduce((a,e)=>a+(Number(e.minutes)||0),0),providers:tally('provider'),models:tally('model'),mcps:[...new Set(ev.filter(e=>e.mcp&&(e.type==='mcp_connect'||e.type==='mcp')).map(e=>e.mcp))].map(name=>({name,count:1})),tools:tally('tool'),types:tally('type'),
           recent:ev.slice(0,30).map(e=>({type:e.type||'',provider:e.provider||'',model:e.model||'',mcp:e.mcp||'',tool:e.tool||'',chatTitle:e.chatTitle||'',minutes:e.minutes||0,appVersion:e.appVersion||'',at:e.at}))},feedback});
       }
@@ -207,8 +208,9 @@ async function handleRequest(req, res, getDb) {
               picture: user.picture || user.avatarUrl || '',
               provider: user.provider || data.provider || '',
               appVersion: data.appVersion || user.appVersion || '',
-              os: data.os || user.os || '', lastSeenAt: now, lastLoginAt: now,
+              lastSeenAt: now, lastLoginAt: now,
             },
+            $unset: { os: '', ip: '', ipAddress: '', location: '', country: '', city: '' },
             $setOnInsert: { firstSeenAt: now, totalUsageMinutes: 0 },
             $inc: { sessionCount: 1 },
           },
@@ -263,7 +265,7 @@ async function handleRequest(req, res, getDb) {
         return send(res, 200, { ok: true });
       }
       if (url.pathname === '/api/download') {
-        await db.collection('downloads').insertOne({ appVersion: data.appVersion || '', os: data.os || '', source: String(data.source || 'website').trim().toLowerCase().slice(0, 40) || 'website', at: new Date() });
+        await db.collection('downloads').insertOne({ appVersion: data.appVersion || '', source: String(data.source || 'website').trim().toLowerCase().slice(0, 40) || 'website', at: new Date() });
         return send(res, 200, { ok: true });
       }
 
