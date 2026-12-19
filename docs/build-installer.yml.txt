@@ -64,12 +64,23 @@ jobs:
         run: |
           git clone --depth 1 --branch v1.8.2 https://github.com/ggml-org/whisper.cpp whisper-src
           for arch in arm64 x86_64; do
-            cmake -S whisper-src -B "whisper-build-$arch" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=$arch -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON
+            # GGML_NATIVE must stay OFF: the runner is Apple Silicon, so
+            # -march=native breaks the x86_64 slice ("unknown target CPU
+            # 'apple-m3'") and would make the arm64 slice runner-only too.
+            # With it OFF, x86_64 gets portable AVX2/FMA/F16C/BMI2 flags.
+            extra=""
+            if [ "$arch" = "arm64" ]; then
+              # Baseline every Apple Silicon Mac (M1 and newer) supports.
+              extra="-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"
+            fi
+            cmake -S whisper-src -B "whisper-build-$arch" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=$arch -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF $extra -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON
             cmake --build "whisper-build-$arch" --config Release -j 4 --target whisper-cli
           done
           mkdir -p build/whisper/mac
           lipo -create whisper-build-arm64/bin/whisper-cli whisper-build-x86_64/bin/whisper-cli -output build/whisper/mac/whisper-cli
           chmod +x build/whisper/mac/whisper-cli
+          lipo -info build/whisper/mac/whisper-cli
+          ./build/whisper/mac/whisper-cli --help > /dev/null 2>&1 && echo "whisper-cli runs OK"
           curl -L https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin -o build/whisper/ggml-base.bin
       - name: Write Google OAuth config from secrets
         env:
