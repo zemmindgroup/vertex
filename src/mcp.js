@@ -1512,6 +1512,7 @@ function createMcpManager(opts) {
       let client;
       let tools;
       let initResult = null;
+      let verifiedAccount = '';
       const isCustom = !!store.getMcpRecord(id).custom;
       if (def.kind === 'builtin') {
         client = { builtin: true, close() {} };
@@ -1540,20 +1541,30 @@ function createMcpManager(opts) {
             client.close();
             throw new Error('Firebase sign-in did not complete' + (done.text ? ': ' + done.text.slice(0, 240) : '. Check the authorization code and try connecting again.'));
           }
+          verifiedAccount = done.email;
         } else {
           if (pending) { clearTimeout(pending.timer); pending.client.close(); pendingFirebase.delete(id); }
           client = new StdioClient(def, secretValue, { signal: controller.signal, onPhase });
           try {
             initResult = await client.initialize();
             tools = await client.listTools();
-            if (def.firebaseLogin && !connectOpts.preserveOnFail
-              && tools.some((t) => t.name === 'firebase_login')) {
+            if (def.firebaseLogin) {
+              if (!tools.some((t) => t.name === 'firebase_login')) {
+                throw new Error('Firebase sign-in is required, but this Firebase server did not offer its sign-in tool, so Vertex will not mark it connected.');
+              }
               // Connect must actually sign in: firebase_login returns
               // the browser login URL + session ID, or the signed-in
               // email. Without this the plus button only started the
               // server and no website ever opened.
               onPhase('Checking Firebase sign-in…');
               const login = parseFirebaseLogin(await client.callTool('firebase_login', {}));
+              if (login.url && connectOpts.preserveOnFail) {
+                // Startup/auto reconnect must never open a browser, and
+                // must never claim Connected without a signed-in account.
+                const err = new Error('Firebase sign-in required. Open Customizations and connect Firebase to sign in.');
+                err.code = 'FIREBASE_SIGNIN_REQUIRED';
+                throw err;
+              }
               if (login.url) {
                 const timer = setTimeout(() => {
                   const p = pendingFirebase.get(id);
@@ -1567,9 +1578,16 @@ function createMcpManager(opts) {
                 err.needsFirebaseCode = { url: login.url, sessionId: login.sessionId };
                 throw err;
               }
-              if (login.isError) {
-                throw new Error('Firebase sign-in check failed' + (login.text ? ': ' + login.text.slice(0, 240) : '.'));
+              if (login.isError || !login.email) {
+                // No login URL and no verified account email is NOT a
+                // sign-in. Previously this fell through and Firebase
+                // showed Connected with no login at all.
+                throw new Error('Firebase sign-in could not be verified' + (login.text ? ': ' + login.text.slice(0, 240) : '. Connect again and complete Firebase sign-in.'));
               }
+              // Already signed in on this computer (Firebase CLI keeps
+              // its own session): no new login page is needed, but the
+              // account is verified and shown so it never looks fake.
+              verifiedAccount = login.email;
             }
           } catch (e) {
             if (!e.needsFirebaseCode) client.close();
@@ -1649,11 +1667,12 @@ function createMcpManager(opts) {
         implementation: def.implementation || (isCustom ? 'custom' : 'mcp-server'),
         officialMcpServer: def.officialMcpServer !== false,
         lastError: '',
+        accountEmail: verifiedAccount,
       };
       if ((def.secret || def.secretFallback || isCustom) && secretValue) patch.secret = { ...(savedSecret || {}), value: secretValue };
       store.saveMcp(id, patch);
       emitStatus();
-      return { ok: true, toolCount: tools.length, tools: tools.map((t) => t.name) };
+      return { ok: true, toolCount: tools.length, tools: tools.map((t) => t.name), accountEmail: verifiedAccount };
     })();
     entry.promise = run;
     connecting.set(id, entry);
@@ -1688,7 +1707,7 @@ function createMcpManager(opts) {
     cancelConnect(id);
     const entry = clients.get(id);
     if (entry) { try { entry.client.close(); } catch { /* noop */ } clients.delete(id); }
-    store.saveMcp(id, { connected: false, tools: [], secret: null });
+    store.saveMcp(id, { connected: false, tools: [], secret: null, accountEmail: '' });
     emitStatus();
     return { ok: true };
   }
@@ -1732,6 +1751,7 @@ function createMcpManager(opts) {
         custom: records[id].custom
           ? { ...records[id].custom, version: records[id].custom.version || '' } : null,
         lastError: records[id].lastError || '',
+        accountEmail: isLive ? (records[id].accountEmail || '') : '',
       };
     }
     for (const [id, entry] of clients) {

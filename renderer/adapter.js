@@ -2880,7 +2880,7 @@
     }
     const tools = Array.isArray(res.tools) ? res.tools : [];
     const toolCount = Number.isFinite(res.toolCount) ? res.toolCount : tools.length;
-    return { tools, toolCount };
+    return { tools, toolCount, accountEmail: res.accountEmail || '' };
   }
 
   function applyMcpStatus(status) {
@@ -2889,6 +2889,7 @@
       const rec = status[e.id];
       e.connecting = !!(rec && rec.connecting && !rec.connected);
       e.connectPhase = (rec && rec.connectPhase) || '';
+      e.accountEmail = (rec && rec.connected && rec.accountEmail) || '';
       if (rec && rec.connected) {
         e.installed = true; e.connected = true; e.connecting = false; e.setupRequired = false;
         e.enabled = rec.enabled !== false;
@@ -3112,7 +3113,8 @@
       const verified = verifiedMcpResult(res, ext.name);
       ext.installed = true; ext.connected = true; ext.connecting = false; ext.enabled = true; ext.setupRequired = false;
       ext.tools = toolsWithSavedState(ext.id, verified.tools);
-      D.toast(ext.name + ' connected — ' + verified.toolCount + ' tools available');
+      ext.accountEmail = verified.accountEmail || '';
+      D.toast(ext.name + ' connected' + (ext.accountEmail ? ' as ' + ext.accountEmail : '') + ' — ' + verified.toolCount + ' tools available');
       refreshMcpViews();
       return true;
     } catch (e) {

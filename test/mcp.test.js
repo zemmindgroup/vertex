@@ -713,6 +713,18 @@ test('firebase: metadata probe off, tools/list gets init budget, login result pa
   const done = M.parseFirebaseLogin({ content: [{ type: 'text', text: 'Logged in as user@example.com' }] });
   assert.equal(done.email, 'user@example.com');
   assert.equal(done.url, '');
+  // Ambiguous result (no URL, no account) is not a sign-in.
+  const ambiguous = M.parseFirebaseLogin({ content: [{ type: 'text', text: 'ok' }] });
+  assert.equal(ambiguous.email, '');
+  assert.equal(ambiguous.url, '');
+  // Connect must verify sign-in every time (incl. auto-reconnect),
+  // never fall through to Connected, and show the verified account.
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'mcp.js'), 'utf8');
+  assert.match(src, /FIREBASE_SIGNIN_REQUIRED/);
+  assert.match(src, /login\.isError \|\| !login\.email/);
+  assert.doesNotMatch(src, /def\.firebaseLogin && !connectOpts\.preserveOnFail/);
+  const adapter = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'adapter.js'), 'utf8');
+  assert.match(adapter, /connected' \+ \(ext\.accountEmail \? ' as ' \+ ext\.accountEmail/);
 });
 
 test('remote OAuth: hung discovery times out, browser failure is fast, cancel works', async () => {

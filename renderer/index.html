@@ -2578,7 +2578,7 @@ function custDetailHTML(e){
     +'<div class="cust-server-row"><span class="cust-server-name">'+esc(serverName)+'</span>'
     +(serverUrl?'<span class="cust-server-url">'+esc(serverUrl)+'</span>':"")
     +'<span class="sp"></span><span class="mcp-status"><span class="mcp-dot'+(e.connected&&e.enabled?" on":"")+'"></span>'
-    +(e.connecting?'<span class="ms cust-spin">progress_activity</span>':e.connected?(e.enabled?"Connected":"Connected · disabled"):e.installed?"Installed":"Not connected")+'</span></div>';
+    +(e.connecting?'<span class="ms cust-spin">progress_activity</span>':e.connected?(e.enabled?"Connected":"Connected · disabled")+(e.accountEmail?" as "+esc(e.accountEmail):""):e.installed?"Installed":"Not connected")+'</span></div>';
   var overview=mcpSection;
   var mcpTab=mcpSection
     +'<div class="cust-sec"><h3>Tools</h3><p>'+(e.connected?e.tools.filter(function(t){return t.on}).length+' of '+e.tools.length+' tools enabled for the agent. Vertex asks before using an MCP tool.':'Connect this server to see its real tools.')+'</p></div>'
