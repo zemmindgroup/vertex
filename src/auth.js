@@ -50,6 +50,38 @@ function googleConfig() {
   }
 }
 
+/* Dedicated Google MCP OAuth client (optional but recommended).
+   Vertex Google sign-in only asks openid/email/profile, while the
+   Google Workspace MCPs ask sensitive scopes (Gmail, Drive, ...).
+   OAuth consent/verification is per Google Cloud project, so when
+   both share one project the app sitting in "Testing" for the MCP
+   scopes blocks sign-in for anyone not on the test-user list
+   ("Access blocked: Vertex has not completed the Google
+   verification process", Error 403: access_denied). Putting the MCP
+   client in its own project lets sign-in be Published (no sensitive
+   scopes = no verification needed) while MCP scopes go through
+   test users / verification separately. Configured via
+   VERTEX_GOOGLE_MCP_CLIENT_ID/SECRET env or mcp_client_id /
+   mcp_client_secret in google-oauth.json (written by CI from the
+   optional GitHub secrets of the same names). Falls back to the
+   sign-in client until configured. See docs/google-verification.md. */
+function googleMcpConfig() {
+  const envId = (process.env.VERTEX_GOOGLE_MCP_CLIENT_ID || '').trim();
+  if (envId) {
+    return {
+      clientId: envId,
+      clientSecret: (process.env.VERTEX_GOOGLE_MCP_CLIENT_SECRET || '').trim(),
+    };
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(__dirname, 'google-oauth.json'), 'utf8'));
+    const c = raw.installed || raw.web || {};
+    const id = String(c.mcp_client_id || '').trim();
+    if (id) return { clientId: id, clientSecret: String(c.mcp_client_secret || '').trim() };
+  } catch { /* fall back below */ }
+  return googleConfig();
+}
+
 function b64url(buf) {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -370,6 +402,7 @@ async function githubWait() {
 module.exports = {
   googleSignIn,
   googleConfig,
+  googleMcpConfig,
   githubStart,
   githubWait,
   cancelLogin,

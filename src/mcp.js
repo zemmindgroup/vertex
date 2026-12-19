@@ -341,8 +341,10 @@ function catalogEntry(id, ctx) {
       };
     default: {
       if (GOOGLE_SERVERS[id]) {
-        const { googleConfig } = require('./auth');
-        const cfg = googleConfig();
+        // Dedicated MCP client if configured, so sensitive-scope
+        // verification/testing never blocks plain Google sign-in.
+        const auth = require('./auth');
+        const cfg = auth.googleMcpConfig ? auth.googleMcpConfig() : auth.googleConfig();
         return {
           kind: 'http',
           url: GOOGLE_SERVERS[id].url,

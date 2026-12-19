@@ -113,3 +113,14 @@ Limited Use, how to revoke/delete).
   and a clear message if Google blocks the account.
 - No build, reinstall, or code change can bypass Google's testing /
   verification gate — only the steps above can.
+
+## Split-client support in Vertex (implemented)
+
+Vertex now supports the two-client shape above without another code
+change: put the login-only client in GitHub Actions secrets
+`VERTEX_GOOGLE_CLIENT_ID` / `VERTEX_GOOGLE_CLIENT_SECRET`, and the
+Google-MCP client in `VERTEX_GOOGLE_MCP_CLIENT_ID` /
+`VERTEX_GOOGLE_MCP_CLIENT_SECRET`. The build writes both into the
+app; Google MCP sign-in uses the MCP client, plain Vertex sign-in
+uses the login client. Until the MCP secrets are added, Vertex falls
+back to the single current client.
